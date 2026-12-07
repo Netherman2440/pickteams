@@ -60,7 +60,8 @@ void main() {
         );
         expect(
           tester.getBottomLeft(divider).dy,
-          lessThan(tester.getTopLeft(impact).dy),
+          lessThanOrEqualTo(tester.getTopLeft(impact).dy),
+          reason: 'Adjacent sections may share an edge but must not overlap.',
         );
         expect(find.byType(RoleGoalValues), findsNWidgets(24));
         await tester.ensureVisible(
