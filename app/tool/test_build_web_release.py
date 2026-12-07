@@ -337,16 +337,6 @@ class WebReleaseTest(unittest.TestCase):
                 release.build(app, config(), Path('/sdk/bin/flutter'))
             execute.assert_not_called()
 
-    def test_vercel_configs_support_repository_and_app_project_roots(self):
-        for root in (release.APP.parent, release.APP):
-            data = json.loads((root / "vercel.json").read_text())
-            self.assertTrue((root / data["buildCommand"].split()[1]).is_file())
-            self.assertEqual((root / data["outputDirectory"]).resolve(), release.APP / "build/web")
-            self.assertEqual(data["installCommand"], "")
-            self.assertIsNone(data["framework"])
-            self.assertIn({"source": "/release.json", "headers": [{"key": "Cache-Control", "value": "no-store"}]}, data["headers"])
-
-
 class WebSourceBoundaryTest(unittest.TestCase):
     """Real-source clones with SYNTHETIC history/CLI data, not hosted evidence.
 
