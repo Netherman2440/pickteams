@@ -512,13 +512,14 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
                     },
                     icon: const Icon(Icons.arrow_back),
                   ),
-            title: _isEditing || !matchAsync.hasValue
+            title: (_isEditing && compact) || !matchAsync.hasValue
                 ? const Text('Szczegóły meczu')
                 : null,
             // The full toolbar, not its asymmetric action slot, owns centering.
-            flexibleSpace: !_isEditing && matchAsync.hasValue
+            flexibleSpace: (!_isEditing || !compact) && matchAsync.hasValue
                 ? SafeArea(
                     child: IgnorePointer(
+                      ignoring: !_isScoreEditing,
                       child: Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -529,7 +530,14 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
                               ).format(matchAsync.value!.createdAt.toLocal()),
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
-                            _buildScoreBoard(matchAsync.value!, compact: true),
+                            if (_isScoreEditing) ...[
+                              const SizedBox(height: 8),
+                              _buildEditScoreBoard(compact: false),
+                            ] else
+                              _buildScoreBoard(
+                                matchAsync.value!,
+                                compact: true,
+                              ),
                           ],
                         ),
                       ),
@@ -537,9 +545,11 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
                   )
                 : null,
             titleTextStyle: Theme.of(context).textTheme.titleMedium,
-            toolbarHeight: _isEditing
+            toolbarHeight: _isEditing && compact
                 ? 48
-                : MediaQuery.textScalerOf(context).scale(56),
+                : MediaQuery.textScalerOf(
+                    context,
+                  ).scale(_isScoreEditing ? 112 : 56),
             actions: [
               if (canManage && matchAsync.hasValue) ...[
                 if (_isEditing) ...[
@@ -653,6 +663,7 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
     required bool compact,
   }) {
     if (!_isEditing) return _buildView(context, match, compact: compact);
+    if (!compact) return _buildWideEdit(context, match);
     final dateFormat = DateFormat('dd.MM.yyyy HH:mm');
     final bottomInset = _isTeamEditing && _isDraggingPlayer ? 84.0 : 0.0;
 
@@ -757,70 +768,154 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
     );
   }
 
+  // Keep the viewport-filling roster on desktop. Narrow editing keeps its
+  // natural-height rows so the keyboard and long names can scroll normally.
+  Widget _buildWideEdit(BuildContext context, MatchDetailsDto match) {
+    final rowCount = _homePlayers.length > _awayPlayers.length
+        ? _homePlayers.length
+        : _awayPlayers.length;
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1000),
+        child: CustomScrollView(
+          key: ValueKey(_editMode),
+          slivers: [
+            if (_isScoreEditing)
+              ..._viewSlivers(context, match, compact: false)
+            else
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    8,
+                    4,
+                    8,
+                    _isDraggingPlayer ? 92 : 8,
+                  ),
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (final home in [true, false]) ...[
+                              if (!home) const SizedBox(width: 16),
+                              Expanded(
+                                child: _buildTeamSection(
+                                  context,
+                                  home ? _homePlayers : _awayPlayers,
+                                  home
+                                      ? match.homeTeam?.name
+                                      : match.awayTeam?.name,
+                                  home ? 'Gospodarze' : 'Goście',
+                                  home ? 'home' : 'away',
+                                  home ? _homeTeamColorHex : _awayTeamColorHex,
+                                  opponentCount: home
+                                      ? _awayPlayers.length
+                                      : _homePlayers.length,
+                                  nameController: home
+                                      ? _homeTeamNameController
+                                      : _awayTeamNameController,
+                                  compact: false,
+                                  distributedRows: rowCount,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Przytrzymaj gracza i przeciągnij do drugiej drużyny.',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      _buildMatchFooter(match),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildView(
     BuildContext context,
     MatchDetailsDto match, {
     required bool compact,
   }) {
-    final home = match.homeTeam?.players ?? const <PlayerDto>[];
-    final away = match.awayTeam?.players ?? const <PlayerDto>[];
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1000),
         child: CustomScrollView(
           key: const ValueKey(false),
-          slivers: [
-            LineupHeader(
-              stackedIdentity: true,
-              homeName: _displayTeamName(match.homeTeam?.name, 'Gospodarze'),
-              awayName: _displayTeamName(match.awayTeam?.name, 'Goście'),
-              homeColor: _parseColor(match.homeTeam?.color),
-              awayColor: _parseColor(match.awayTeam?.color),
-              // Totals stay with identity, including the compact pinned header.
-              homeRanking:
-                  'Ranking: ${_effectiveTeamRating(home, away.length).toStringAsFixed(1)}',
-              awayRanking:
-                  'Ranking: ${_effectiveTeamRating(away, home.length).toStringAsFixed(1)}',
-            ),
-            MatchViewRoster(
-              home: home,
-              away: away,
-              gap: compact ? 8 : 16,
-              onPlayerTap: (player) => context.pushNamed(
-                AppRoute.playerDetails.name,
-                pathParameters: {
-                  'squadId': widget.squadId,
-                  'playerId': player.playerId,
-                },
-              ),
-              footer: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SizedBox(height: 12),
-                  if (match.homeWinProbability != null)
-                    ProbabilitySlider(
-                      compact: true,
-                      homeColor: _parseColor(match.homeTeam?.color),
-                      awayColor: _parseColor(match.awayTeam?.color),
-                      homeProbability: match.homeWinProbability!,
-                      infoText:
-                          'Szacowane na podstawie historycznych wyników bezpośrednich pojedynków między '
-                          'graczami w tym składzie.',
-                    ),
-                  MatchLevelPanel(
-                    squadId: widget.squadId,
-                    matchId: widget.matchId,
-                    details: true,
-                  ),
-                ],
-              ),
-            ),
-          ],
+          slivers: _viewSlivers(context, match, compact: compact),
         ),
       ),
     );
   }
+
+  List<Widget> _viewSlivers(
+    BuildContext context,
+    MatchDetailsDto match, {
+    required bool compact,
+  }) {
+    final home = match.homeTeam?.players ?? const <PlayerDto>[];
+    final away = match.awayTeam?.players ?? const <PlayerDto>[];
+    return [
+      LineupHeader(
+        stackedIdentity: true,
+        homeName: _displayTeamName(match.homeTeam?.name, 'Gospodarze'),
+        awayName: _displayTeamName(match.awayTeam?.name, 'Goście'),
+        homeColor: _parseColor(match.homeTeam?.color),
+        awayColor: _parseColor(match.awayTeam?.color),
+        // Totals stay with identity, including the compact pinned header.
+        homeRanking:
+            'Ranking: ${_effectiveTeamRating(home, away.length).toStringAsFixed(1)}',
+        awayRanking:
+            'Ranking: ${_effectiveTeamRating(away, home.length).toStringAsFixed(1)}',
+      ),
+      MatchViewRoster(
+        home: home,
+        away: away,
+        gap: compact ? 8 : 16,
+        onPlayerTap: (player) => context.pushNamed(
+          AppRoute.playerDetails.name,
+          pathParameters: {
+            'squadId': widget.squadId,
+            'playerId': player.playerId,
+          },
+        ),
+        footer: _buildMatchFooter(match),
+      ),
+    ];
+  }
+
+  Widget _buildMatchFooter(MatchDetailsDto match) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      const SizedBox(height: 12),
+      if (match.homeWinProbability != null)
+        ProbabilitySlider(
+          compact: true,
+          homeColor: _parseColor(match.homeTeam?.color),
+          awayColor: _parseColor(match.awayTeam?.color),
+          homeProbability: match.homeWinProbability!,
+          infoText:
+              'Szacowane na podstawie historycznych wyników bezpośrednich pojedynków między '
+              'graczami w tym składzie.',
+        ),
+      MatchLevelPanel(
+        squadId: widget.squadId,
+        matchId: widget.matchId,
+        details: true,
+      ),
+    ],
+  );
 
   Widget _buildScoreBoard(MatchDetailsDto match, {required bool compact}) {
     final hasScore = match.homeScore != null && match.awayScore != null;
@@ -916,9 +1011,11 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
     required Color color,
     required double size,
     required bool editable,
+    required String side,
   }) {
     final theme = Theme.of(context);
     final box = Container(
+      key: ValueKey('edit-$side-badge'),
       width: size,
       height: size,
       decoration: BoxDecoration(
@@ -1017,6 +1114,7 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
     TextEditingController? nameController,
     required bool compact,
     bool showHeader = true,
+    int? distributedRows,
   }) {
     final teamColor = _parseColor(colorHex);
     final theme = Theme.of(context);
@@ -1036,13 +1134,14 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
                     child: Tooltip(
                       message: 'Zmień kolor',
                       child: SizedBox.square(
-                        dimension: 44,
+                        dimension: compact ? 44 : 48,
                         child: Center(
                           child: _buildTeamColorBox(
                             context: context,
                             color: teamColor,
-                            size: compact ? 14 : 32,
+                            size: compact ? 14 : 48,
                             editable: true,
+                            side: side,
                           ),
                         ),
                       ),
@@ -1053,6 +1152,7 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
                     color: teamColor,
                     size: compact ? 14 : 32,
                     editable: false,
+                    side: side,
                   ),
             const SizedBox(height: 8),
             if (_isTeamEditing && nameController != null)
@@ -1088,10 +1188,8 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
         const Divider(height: 6),
       ],
     );
-    final list = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        ...sortedPlayers.map(
+    final tiles = sortedPlayers
+        .map(
           (player) => MatchPlayerTile(
             key: ValueKey(player.playerId),
             player: player,
@@ -1116,7 +1214,27 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
                   }
                 : null,
           ),
-        ),
+        )
+        .toList();
+    final list = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (distributedRows != null)
+          for (var index = 0; index < distributedRows; index++)
+            Expanded(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight:
+                      MediaQuery.textScalerOf(context).scale(14) * 1.35 * 2 +
+                      16,
+                ),
+                child: index < tiles.length
+                    ? tiles[index]
+                    : const SizedBox.shrink(),
+              ),
+            )
+        else
+          ...tiles,
         if (_isTeamEditing && players.isEmpty)
           Container(
             height: compact ? 48 : 60,
