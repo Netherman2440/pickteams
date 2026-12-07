@@ -58,6 +58,8 @@ void main() {
       expect(find.text('Strzelone: +3,00 · Stracone: -1,00'), findsOneWidget);
       expect(find.text('Z zawodnikiem: 1 · Bez zawodnika: 1'), findsOneWidget);
       expect(find.text('Najlepszy gracz'), findsOneWidget);
+      await tester.ensureVisible(find.byType(DropdownButton<GoalMeasure>));
+      await tester.pumpAndSettle();
       for (final measure in GoalMeasure.values) {
         await tester.tap(find.byType(DropdownButton<GoalMeasure>));
         await tester.pumpAndSettle();
@@ -97,37 +99,24 @@ void main() {
     },
   );
 
-  for (final squad in [false, true]) {
-    testWidgets('history error and retry on actual page: squad=$squad', (
-      tester,
-    ) async {
-      final history = RoleHistory()..fail = true;
-      await open(tester, squad: squad, history: history);
-      expect(find.text('Nie udało się pobrać porównań.'), findsOneWidget);
-      expect(find.textContaining('Strzelone: +3,00'), findsNothing);
-      history.fail = false;
-      await tester.tap(find.text('Ponów'));
-      await tester.pumpAndSettle();
-      expect(
-        squad
-            ? find.text('Strzelone: +3,00 · Stracone: -1,00')
-            : find.text('-1,00'),
-        findsOneWidget,
-      );
-      expect(history.reads, 2);
-      history.matches = [];
-      await tester.drag(find.byType(ListView), const Offset(0, 400));
-      await tester.pumpAndSettle();
-      expect(history.reads, 3);
-      expect(find.textContaining('Strzelone: +3,00'), findsNothing);
-      expect(
-        squad
-            ? find.textContaining('Strzelone: Brak danych')
-            : find.text('Brak danych'),
-        findsWidgets,
-      );
-    });
-  }
+  // Squad retry/refresh coverage now lives in squad_stats_layout_test.dart.
+  testWidgets('history error and retry on actual player page', (tester) async {
+    final history = RoleHistory()..fail = true;
+    await open(tester, history: history);
+    expect(find.text('Nie udało się pobrać porównań.'), findsOneWidget);
+    expect(find.textContaining('Strzelone: +3,00'), findsNothing);
+    history.fail = false;
+    await tester.tap(find.text('Ponów'));
+    await tester.pumpAndSettle();
+    expect(find.text('-1,00'), findsOneWidget);
+    expect(history.reads, 2);
+    history.matches = [];
+    await tester.drag(find.byType(ListView), const Offset(0, 400));
+    await tester.pumpAndSettle();
+    expect(history.reads, 3);
+    expect(find.textContaining('Strzelone: +3,00'), findsNothing);
+    expect(find.text('Brak danych'), findsWidgets);
+  });
   testWidgets('missing samples show counts and Brak danych, not a zero delta', (
     tester,
   ) async {
