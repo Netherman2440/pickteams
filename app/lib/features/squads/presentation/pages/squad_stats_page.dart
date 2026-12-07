@@ -90,29 +90,39 @@ class _Highlight extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Card(
-      margin: EdgeInsets.zero,
-      color: prominent ? theme.colorScheme.primaryContainer : null,
-      child: Padding(
-        padding: EdgeInsets.all(prominent ? 24 : 20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Semantics(
-              header: true,
-              child: Text(label, style: theme.textTheme.titleMedium),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              value ?? 'Brak danych',
-              style: prominent
-                  ? theme.textTheme.headlineMedium?.copyWith(
-                      color: theme.colorScheme.onPrimaryContainer,
-                      fontWeight: FontWeight.bold,
-                    )
-                  : theme.textTheme.titleLarge,
-            ),
-          ],
+    return Semantics(
+      container: true,
+      child: Card(
+        margin: EdgeInsets.zero,
+        color: prominent ? theme.colorScheme.primaryContainer : null,
+        child: Padding(
+          padding: EdgeInsets.all(prominent ? 24 : 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Semantics(
+                header: true,
+                child: Text(
+                  label,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: prominent
+                        ? theme.colorScheme.onPrimaryContainer
+                        : null,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                value ?? 'Brak danych',
+                style: prominent
+                    ? theme.textTheme.headlineMedium?.copyWith(
+                        color: theme.colorScheme.onPrimaryContainer,
+                        fontWeight: FontWeight.bold,
+                      )
+                    : theme.textTheme.titleLarge,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -183,37 +193,40 @@ class _StatGroup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Semantics(
-              header: true,
-              child: Text(title, style: theme.textTheme.titleLarge),
-            ),
-            const SizedBox(height: 12),
-            for (final entry in values.entries)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: Text(entry.key)),
-                    const SizedBox(width: 16),
-                    Flexible(
-                      child: Text(
-                        entry.value,
-                        textAlign: TextAlign.end,
-                        style: theme.textTheme.titleMedium,
-                      ),
-                    ),
-                  ],
-                ),
+    return Semantics(
+      container: true,
+      child: Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Semantics(
+                header: true,
+                child: Text(title, style: theme.textTheme.titleLarge),
               ),
-          ],
+              const SizedBox(height: 12),
+              for (final entry in values.entries)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: Text(entry.key)),
+                      const SizedBox(width: 16),
+                      Flexible(
+                        child: Text(
+                          entry.value,
+                          textAlign: TextAlign.end,
+                          style: theme.textTheme.titleMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

@@ -57,6 +57,23 @@ void main() {
     expect(rect.width, lessThanOrEqualTo(1120));
   }
 
+  testWidgets('comparison control does not absorb highlight semantics', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await open(tester);
+    final label = tester
+        .getSemantics(find.byType(DropdownButton<GoalMeasure>))
+        .label;
+    expect(label, contains('Miara porównania'));
+    expect(label, isNot(contains('Najlepszy gracz')));
+    expect(label, isNot(contains('Mecze i gole')));
+    final leaderLabel = tester.getSemantics(find.text('Najlepszy gracz')).label;
+    expect(leaderLabel, contains('Najlepszy gracz'));
+    expect(leaderLabel, isNot(contains('Gole według strony')));
+    semantics.dispose();
+  });
+
   for (final width in [1920.0, 390.0, 320.0]) {
     testWidgets('leader first, summary grouped, comparison last at $width', (
       tester,
@@ -121,10 +138,9 @@ void main() {
       }
       await bottom(tester);
       expect(find.textContaining('Dwunastego'), findsOneWidget);
-      expect(
-        tester.getRect(find.textContaining('Dwunastego')).bottom,
-        lessThan(1080),
-      );
+      final lastBounds = tester.getRect(find.textContaining('Dwunastego'));
+      expect(lastBounds.top, greaterThan(88));
+      expect(lastBounds.bottom, lessThan(1080));
       expect(tester.takeException(), isNull);
     });
   }

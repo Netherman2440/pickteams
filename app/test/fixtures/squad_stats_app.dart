@@ -42,7 +42,7 @@ class SquadStatsRoster extends RoleRoster {
     syntheticPlayer('third', 'Karol Próbny'),
     for (var i = 4; i <= 12; i++)
       syntheticPlayer(
-        'new-$i',
+        i == 12 ? 'zz-last' : 'new-$i',
         i == 12
             ? 'Bardzo Długie Syntetyczne Imię i Nazwisko Zawodnika Dwunastego'
             : 'Zawodnik Testowy $i',
