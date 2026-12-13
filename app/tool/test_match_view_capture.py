@@ -23,6 +23,8 @@ def header_metrics(**overrides):
             dict(text='Ranking: 79.2', rect=[112, 168, 48, 16]),
         ],
         teams={'home': {'name': 'Home', 'color': 1}, 'away': {'name': 'Away', 'color': 2}},
+        panels=[dict(ranking='174.60', rect=[10, 200, 80, 60]),
+                dict(ranking='79.20', rect=[112, 200, 80, 60])],
     )
     metrics.update(overrides)
     return metrics
@@ -60,29 +62,67 @@ class MatchViewHeaderTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 check_header(bad)
 
-    def test_collapsed_header_rejects_names_totals_and_large_badges(self):
-        collapsed = header_metrics(
-            headerGeometry=dict(minExtent=36, maxExtent=111, scrollOffset=75, paintExtent=36),
-            identities={
-                'lineup-home-badge': [53, 100, 16, 16],
-                'lineup-away-badge': [141, 100, 16, 16],
-            },
-            labels=[],
-        )
-        check_header(collapsed, collapsed=True)
-        for mutation in [
-            lambda m: m['labels'].append(dict(text='Home', rect=[10, 100, 48, 18])),
-            lambda m: m['labels'].append(dict(text='Ranking: 174.6', rect=[10, 100, 48, 16])),
-            lambda m: m['identities']['lineup-home-badge'].__setitem__(2, 48),
-        ]:
-            bad = header_metrics(
-                headerGeometry=collapsed['headerGeometry'],
-                identities=collapsed['identities'],
-                labels=[],
-            )
-            mutation(bad)
+    def test_intermediate_collapse_requires_full_identity_and_shrinking_badges(self):
+        for offset in [8, 16, 24]:
+            good = header_metrics()
+            good['headerGeometry'].update(scrollOffset=offset, paintExtent=111 - offset)
+            for badge in good['identities'].values():
+                badge[0] += offset / 2
+                badge[2:] = [48 - offset, 48 - offset]
+            for text in good['labels']:
+                text['rect'][1] -= offset
+            check_header(good, collapsed=None)
+            bad = copy.deepcopy(good)
+            bad['labels'].pop(2)
             with self.assertRaises(AssertionError):
-                check_header(bad, collapsed=True)
+                check_header(bad, collapsed=None)
+            bad = copy.deepcopy(good)
+            bad['identities']['lineup-home-badge'][2:] = [16, 16]
+            with self.assertRaises(AssertionError):
+                check_header(bad, collapsed=None)
+
+    def test_unequal_rosters_require_effective_not_raw_total(self):
+        good = header_metrics()
+        good['panels'].insert(0, copy.deepcopy(good['panels'][0]))
+        check_header(good)
+        good['labels'][2]['text'] = 'Ranking: 349.2'
+        with self.assertRaises(AssertionError):
+            check_header(good)
+
+    def test_pinned_header_keeps_actual_identity_and_totals_without_clipping(self):
+        good = header_metrics(
+            headerGeometry=dict(minExtent=80, maxExtent=112, scrollOffset=32, paintExtent=80),
+            identities={
+                'lineup-home-badge': [26, 88, 16, 16],
+                'lineup-away-badge': [128, 88, 16, 16],
+            },
+            labels=[dict(text='Home', rect=[10, 112, 48, 18]),
+                    dict(text='Away', rect=[112, 112, 48, 18]),
+                    dict(text='Ranking: 174.6', rect=[10, 134, 48, 16]),
+                    dict(text='Ranking: 79.2', rect=[112, 134, 48, 16])],
+        )
+        check_header(good, collapsed=True)
+        mutations = [
+            lambda m: m['labels'].pop(0),
+            lambda m: m['labels'].pop(2),
+            lambda m: m['labels'].clear(),
+            lambda m: m['labels'][0].update(text='Truncated'),
+            lambda m: m['labels'][2].update(text='Ranking: 999.0'),
+            lambda m: m['labels'][2].update(text='Ranking: 79.2'),
+            lambda m: m['labels'].append(copy.deepcopy(m['labels'][0])),
+            lambda m: m['identities']['lineup-home-badge'].__setitem__(2, 48),
+            lambda m: m['identities']['lineup-home-badge'].__setitem__(1, 70),
+            lambda m: m['labels'][0]['rect'].__setitem__(0, -1),
+            lambda m: m['labels'][0]['rect'].__setitem__(0, 170),
+            lambda m: m['labels'][2]['rect'].__setitem__(1, 155),
+            lambda m: m['labels'][2]['rect'].__setitem__(1, 120),
+        ]
+        for mutation in mutations:
+            with self.subTest(mutation=mutations.index(mutation)):
+                bad = copy.deepcopy(good)
+                mutation(bad)
+                with self.assertRaises(AssertionError):
+                    check_header(bad, collapsed=True)
 
 
 class MatchViewProofTest(unittest.TestCase):
