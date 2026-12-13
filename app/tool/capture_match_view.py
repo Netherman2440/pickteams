@@ -308,7 +308,9 @@ def capture(url, output, case_filter=None):
                         fields = page.get_by_role('textbox')
                         assert fields.count() == 2
                         boxes = fields.evaluate_all('(els)=>els.map(e=>e.getBoundingClientRect().toJSON())')
-                        home = next(b for b in boxes if b['right'] < width / 2)
+                        # Native input padding can cross the column edge;
+                        # identify its side by center, then verify Home focus.
+                        home = next(b for b in boxes if b['x'] + b['width'] / 2 < width / 2)
                         page.mouse.click(home['x'] + home['width'] / 2, home['y'] + home['height'] / 2)
                         page.wait_for_function("document.activeElement?.tagName === 'INPUT' && document.activeElement.value === 'Niebiescy'")
                         page.keyboard.press('Control+A')
