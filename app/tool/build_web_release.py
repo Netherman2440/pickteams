@@ -204,8 +204,8 @@ def checked_web_controls(root, env):
     ), 'Invalid node metadata'
 
 
-def verify_web_worktree(root, env):
-    """Exact checkout admission plus one checked, unstaged web materialization."""
+def verify_web_source(root, env):
+    """Full source admission plus one checked, unstaged web materialization."""
     def git(*args):
         return subprocess.check_output(['git', *args], cwd=root)
 
@@ -279,13 +279,6 @@ def verify_web_worktree(root, env):
             while chunk := os.read(fd, 1024 * 1024):
                 digest.update(chunk)
             assert digest.hexdigest().encode() == oid, 'Source byte mutation'
-    assert git('rev-parse', 'HEAD').decode().strip() == head, 'Source HEAD changed'
-    return head
-
-
-def verify_web_source(root, env):
-    """Production requires exact checkout and unchanged release history policy."""
-    head = verify_web_worktree(root, env)
     assert verify_source_history(root) == head, 'Source HEAD changed'
     return head
 
@@ -650,11 +643,7 @@ def _compile_web(app, env, flutter, check_source):
 
 
 def build(app, env, flutter):
-    return _build_release(app, env, flutter, verify_source_stage)
-
-
-def _build_release(app, env, flutter, check_source):
-    output, config, version, commit = _compile_web(app, env, flutter, check_source)
+    output, config, version, commit = _compile_web(app, env, flutter, verify_source_stage)
     manifest = {"schemaVersion": 1, "version": version, "commit": commit,
                 "flutter": FLUTTER_VERSION, "flutterRevision": FLUTTER_REVISION,
                 "files": {name: hashlib.sha256((output / name).read_bytes()).hexdigest()
@@ -1073,10 +1062,7 @@ def _candidate_public_type(raw, kind, asset_keys=()):
 
 def build_candidate(app, env, flutter):
     """Compile an unaccepted PR tree. This entrypoint cannot emit release.json."""
-    return _build_candidate(app, env, flutter, CandidateSource(app.parent, env))
-
-
-def _build_candidate(app, env, flutter, source):
+    source = CandidateSource(app.parent, env)
     output, config, version, commit = _compile_web(app, env, flutter, source.verify_stage)
     raw_config = json.dumps(config).encode()
     allowed, source_hashes, public_revision = _candidate_public_payload(app)
