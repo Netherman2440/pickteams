@@ -22,6 +22,8 @@ from sign_native_candidate import (
     WORKFLOW_PATH,
     atomic_candidate,
     payload,
+    preserved,
+    preservation_baseline,
     tracked_inputs,
     validate_input_path,
     verify_remote_provenance,
@@ -149,6 +151,249 @@ class ArtifactPrivacyTest(unittest.TestCase):
     def test_missing_abi_is_rejected(self):
         with self.assertRaises(AssertionError):
             audit_apk(self.archive(omitted='lib/arm64-v8a/libapp.so'), self.config)
+
+
+class PreservationTest(unittest.TestCase):
+    """No production access: every path and byte belongs to a temporary fixture."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.base = self.root / 'protected'
+        self.base.mkdir()
+        self.legacy = {self.base / 'pickteams-release.apk', self.base / 'gradle/gradle.properties'}
+        self.mandatory = {self.base / name for name in (
+            'client-config.json', 'build-version.txt', 'jdk-path.txt',
+            'signing-certificate.der', 'signing.properties')}
+        self.mandatory |= {self.root / name for name in (
+            'configured-keystore', 'debug-keystore', 'public/download.apk', 'signer.py')}
+        self.paths = self.mandatory | self.legacy
+        for path in self.paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'synthetic nonsecret bytes')
+            path.chmod(0o600)
+        self.before = self.root / 'before.json'
+
+    def prior_absence(self):
+        baseline = preserved(self.paths)
+        for path in self.legacy:
+            path.unlink()
+            baseline[str(path)] = {'state': 'missing'}
+        self.before.write_text(json.dumps(baseline))
+        return baseline
+
+    def check(self):
+        return preservation_baseline(self.paths, self.base, self.before)
+
+    def test_regular_files_keep_exact_hash_size_mode_and_initial_baseline(self):
+        paths, baseline, absent = self.check()
+        self.assertEqual(paths, self.paths)
+        self.assertEqual(absent, set())
+        self.assertEqual(baseline, json.loads(self.before.read_text()))
+        for path in self.paths:
+            self.assertEqual(baseline[str(path)], dict(sha256=file_digest(path),
+                                                     bytes=25, mode='0o600'))
+        self.assertEqual(self.check(), (paths, baseline, absent))
+
+    def test_only_prior_explicit_absence_can_be_preserved(self):
+        prior = self.prior_absence()
+        original = self.before.read_bytes()
+        paths, baseline, absent = self.check()
+        self.assertEqual(absent, self.legacy)
+        self.assertEqual(baseline, prior)
+        self.assertEqual(preserved(paths, base=self.base, expected_absent=absent), baseline)
+        self.assertEqual(self.before.read_bytes(), original)
+
+    def test_no_prior_baseline_does_not_authorize_missing_legacy(self):
+        for path in self.legacy:
+            with self.subTest(path=path.name):
+                path.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    self.check()
+                self.assertFalse(self.before.exists())
+                path.write_bytes(b'synthetic nonsecret bytes')
+
+    def test_disappearance_from_a_regular_baseline_is_not_auto_accepted(self):
+        self.check()
+        original = self.before.read_bytes()
+        for path in self.paths:
+            with self.subTest(path=path.name):
+                content = path.read_bytes()
+                path.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    self.check()
+                self.assertEqual(self.before.read_bytes(), original)
+                path.write_bytes(content)
+                path.chmod(0o600)
+
+    def test_missing_mandatory_paths_cannot_be_authorized_by_state(self):
+        baseline = self.prior_absence()
+        for path in self.mandatory:
+            with self.subTest(path=path.name):
+                changed = dict(baseline, **{str(path): {'state': 'missing'}})
+                self.before.write_text(json.dumps(changed))
+                with self.assertRaisesRegex(AssertionError, 'Unapproved expected absence'):
+                    self.check()
+
+    def test_allowance_is_exact_and_cannot_escape_or_move_to_another_base(self):
+        outside = self.root / 'pickteams-release.apk'
+        for path in [outside, self.base / 'other.apk', self.base / 'gradle/../pickteams-release.apk']:
+            with self.subTest(path=str(path)), self.assertRaisesRegex(AssertionError, 'Unapproved expected absence'):
+                preserved({path}, base=self.base, expected_absent={path})
+        with self.assertRaisesRegex(AssertionError, 'Unapproved expected absence'):
+            preserved(self.paths, expected_absent=self.legacy)
+        with self.assertRaisesRegex(AssertionError, 'Unapproved expected absence'):
+            preserved(self.mandatory, base=self.base, expected_absent=self.legacy)
+        alias = self.root / 'base-alias'
+        alias.symlink_to(self.base, target_is_directory=True)
+        with self.assertRaisesRegex(AssertionError, 'Noncanonical protected base'):
+            preserved(self.paths, base=alias, expected_absent=self.legacy)
+
+    def test_unexpected_creation_of_file_directory_fifo_or_link_is_rejected(self):
+        paths, baseline, absent = self.check_after_prior_absence()
+        for path in self.legacy:
+            for kind in ['file', 'directory', 'fifo', 'link', 'dangling-link']:
+                with self.subTest(path=path.name, kind=kind):
+                    if kind == 'file': path.write_bytes(b'')
+                    elif kind == 'directory': path.mkdir()
+                    elif kind == 'fifo': os.mkfifo(path)
+                    else: path.symlink_to(self.root / ('nonexistent' if kind == 'dangling-link' else 'signer.py'))
+                    try:
+                        with self.assertRaises((AssertionError, OSError)):
+                            preserved(paths, base=self.base, expected_absent=absent)
+                        with self.assertRaises((AssertionError, OSError)):
+                            self.check()
+                    finally:
+                        if kind == 'directory': path.rmdir()
+                        else: path.unlink()
+        self.assertEqual(preserved(paths, base=self.base, expected_absent=absent), baseline)
+
+    def check_after_prior_absence(self):
+        self.prior_absence()
+        return self.check()
+
+    def test_missing_parent_is_absence_but_parent_links_are_rejected(self):
+        paths, baseline, absent = self.check_after_prior_absence()
+        parent = self.base / 'gradle'
+        parent.rmdir()
+        self.assertEqual(preserved(paths, base=self.base, expected_absent=absent), baseline)
+        for target in [self.root / 'nonexistent', self.root]:
+            parent.symlink_to(target, target_is_directory=True)
+            try:
+                with self.assertRaises(OSError):
+                    preserved(paths, base=self.base, expected_absent=absent)
+            finally: parent.unlink()
+
+    def test_permission_error_is_not_absence_even_for_authorized_path(self):
+        paths, _, absent = self.check_after_prior_absence()
+        real_open = os.open
+        def denied(name, *args, **kwargs):
+            if name == 'pickteams-release.apk': raise PermissionError('synthetic denial')
+            return real_open(name, *args, **kwargs)
+        with patch('sign_native_candidate.os.open', side_effect=denied):
+            with self.assertRaises(PermissionError):
+                preserved(paths, base=self.base, expected_absent=absent)
+
+    def test_existing_inputs_reject_links_directories_and_fifos(self):
+        path = self.root / 'node'
+        for kind in ['link', 'dangling-link', 'directory', 'fifo']:
+            with self.subTest(kind=kind):
+                if kind == 'directory': path.mkdir()
+                elif kind == 'fifo': os.mkfifo(path)
+                else: path.symlink_to(self.root / ('signer.py' if kind == 'link' else 'missing'))
+                try:
+                    with self.assertRaises((AssertionError, OSError)):
+                        preserved({path})
+                finally:
+                    if kind == 'directory': path.rmdir()
+                    else: path.unlink()
+
+    def test_content_size_mode_and_wider_signer_public_integrity_are_retained(self):
+        wider = self.root / 'wider-protected'
+        wider.write_bytes(b'wider synthetic bytes')
+        self.before.write_text(json.dumps(preserved(self.paths | {wider})))
+        paths, baseline, absent = self.check()
+        self.assertIn(wider, paths)
+        for path in paths:
+            for kind in ['same-size-content', 'size', 'mode']:
+                with self.subTest(path=path.name, kind=kind):
+                    original, mode = path.read_bytes(), path.stat().st_mode & 0o777
+                    if kind == 'mode': path.chmod(0o400)
+                    else: path.write_bytes(b'x' * (len(original) + (kind == 'size')))
+                    try:
+                        self.assertNotEqual(preserved(paths, base=self.base, expected_absent=absent), baseline)
+                        with self.assertRaisesRegex(AssertionError, 'Protected inputs changed'):
+                            self.check()
+                    finally:
+                        path.chmod(mode)
+                        path.write_bytes(original)
+        wider.unlink()
+        with self.assertRaises(FileNotFoundError): self.check()
+
+    def test_mutation_or_replacement_during_hash_is_rejected(self):
+        path = self.root / 'racing'
+        real_digest = hashlib.file_digest
+        for action in ['modify', 'replace', 'unlink']:
+            with self.subTest(action=action):
+                path.write_bytes(b'synthetic')
+                def changed(stream, algorithm):
+                    result = real_digest(stream, algorithm)
+                    if action == 'modify': path.write_bytes(b'modified!')
+                    else:
+                        path.unlink()
+                        if action == 'replace': path.write_bytes(b'synthetic')
+                    return result
+                # Freeze stat metadata so same-size writes cannot pass merely
+                # because the test machine happens to have fine timestamps.
+                with patch('sign_native_candidate.os.fstat', return_value=path.stat()), \
+                        patch('sign_native_candidate.hashlib.file_digest', side_effect=changed):
+                    with self.assertRaises((AssertionError, OSError)):
+                        preserved({path})
+                path.unlink(missing_ok=True)
+
+    def test_malformed_incomplete_and_conflicting_prior_baselines_are_rejected(self):
+        good = preserved(self.paths)
+        name = str(next(iter(self.mandatory)))
+        malformed = [[], {}, {str(self.base / 'pickteams-release.apk'): {'state': 'missing'}},
+                     dict(good, **{'relative': good[name]}),
+                     dict(good, **{str(self.base / 'gradle/../extra'): good[name]})]
+        for record in [None, [], {'state': 'absent'}, {'state': 'missing', 'bytes': 0},
+                       dict(good[name], sha256='bad'), dict(good[name], bytes=True),
+                       dict(good[name], bytes=-1), dict(good[name], mode='600'),
+                       dict(good[name], mode='0o1000'), dict(good[name], extra='bad'),
+                       dict(good[name], sha256='0' * 64)]:
+            malformed.append(dict(good, **{name: record}))
+        for record in malformed:
+            with self.subTest(record=record):
+                self.before.write_text(json.dumps(record))
+                original = self.before.read_bytes()
+                with self.assertRaises((AssertionError, OSError)):
+                    self.check()
+                self.assertEqual(self.before.read_bytes(), original)
+        for text in ['{', '{"duplicate":1,"duplicate":2}', '{"x":{"state":"missing","state":"missing"}}']:
+            self.before.write_text(text)
+            with self.assertRaises((AssertionError, ValueError)):
+                self.check()
+
+    def test_preexisting_baseline_nodes_and_permission_fail_closed(self):
+        for kind in ['directory', 'fifo', 'link', 'dangling-link']:
+            with self.subTest(kind=kind):
+                if kind == 'directory': self.before.mkdir()
+                elif kind == 'fifo': os.mkfifo(self.before)
+                else: self.before.symlink_to(self.root / ('signer.py' if kind == 'link' else 'missing'))
+                try:
+                    with self.assertRaises((AssertionError, OSError)): self.check()
+                finally:
+                    if kind == 'directory': self.before.rmdir()
+                    else: self.before.unlink()
+        self.check()
+        real_open = os.open
+        def denied(name, *args, **kwargs):
+            if name == self.before.name: raise PermissionError('synthetic denial')
+            return real_open(name, *args, **kwargs)
+        with patch('sign_native_candidate.os.open', side_effect=denied):
+            with self.assertRaises(PermissionError): self.check()
 
 
 class ProvenanceTest(unittest.TestCase):

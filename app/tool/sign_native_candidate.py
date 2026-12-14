@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import struct
 import subprocess
 import sys
@@ -55,8 +56,122 @@ def payload(path):
         return entries
 
 
-def preserved(paths):
-    return {str(p): {'sha256': digest(p), 'bytes': p.stat().st_size, 'mode': oct(p.stat().st_mode & 0o777)} for p in sorted(paths)}
+# Only these historical preservation inputs may have a prior missing state.
+# Neither supplies signing identity, configuration, or candidate payload.
+LEGACY_PRESERVATION_PATHS = ('pickteams-release.apk', 'gradle/gradle.properties')
+
+
+@contextmanager
+def preservation_file(path):
+    """Open a regular file without following leaf or ancestor links.
+
+    Directory descriptors bind traversal to the inspected parents. Permission
+    errors and nonregular nodes must never be treated as absence.
+    """
+    path = Path(path)
+    assert path.is_absolute() and '..' not in path.parts, 'Noncanonical preservation path'
+    parent = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        try:
+            info = os.fstat(fd)
+            assert stat.S_ISREG(info.st_mode), 'Nonregular preservation input'
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                yield stream, info
+            after = os.fstat(fd)
+            current = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+            assert (info.st_dev, info.st_ino, info.st_size, info.st_mode, info.st_mtime_ns, info.st_ctime_ns) == (
+                after.st_dev, after.st_ino, after.st_size, after.st_mode, after.st_mtime_ns, after.st_ctime_ns
+            ), 'Preservation input changed while reading'
+            assert (info.st_dev, info.st_ino, info.st_mode) == (
+                current.st_dev, current.st_ino, current.st_mode
+            ), 'Preservation path changed while reading'
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent)
+
+
+def preserved(paths, *, base=None, expected_absent=()):
+    """Snapshot files, or fail closed against explicit expected legacy absence.
+
+    Missing is not an optional-file policy. The caller must take expected_absent
+    from a validated prior baseline, and reuse it for the post-operation check.
+    """
+    paths, expected_absent = set(map(Path, paths)), set(map(Path, expected_absent))
+    allowed = set()
+    if base is not None:
+        base = Path(base)
+        assert base.is_absolute() and base.resolve(strict=True) == base, 'Noncanonical protected base'
+        allowed = {base / name for name in LEGACY_PRESERVATION_PATHS}
+    assert expected_absent <= allowed and expected_absent <= paths, 'Unapproved expected absence'
+    result = {}
+    for path in sorted(paths):
+        try:
+            with preservation_file(path) as (stream, info):
+                assert path not in expected_absent, 'Expected absence changed: ' + str(path)
+                sha256 = hashlib.file_digest(stream, 'sha256').hexdigest()
+                # Filesystems can report the same timestamp for two rapid
+                # same-size writes. Do not rely on stat metadata alone.
+                stream.seek(0)
+                assert hashlib.file_digest(stream, 'sha256').hexdigest() == sha256, 'Preservation bytes changed while reading'
+                result[str(path)] = {'sha256': sha256, 'bytes': info.st_size,
+                                     'mode': oct(info.st_mode & 0o777)}
+        except FileNotFoundError:
+            if path not in expected_absent:
+                raise
+            result[str(path)] = {'state': 'missing'}
+    return result
+
+
+def preservation_baseline(paths, base, before):
+    """Validate and compare a prior baseline; never reset it to current state.
+
+    Only an independently supplied baseline may authorize legacy absence.
+    Without one, all paths are mandatory, including the two legacy paths.
+    """
+    paths, before = set(map(Path, paths)), Path(before)
+    try:
+        before.lstat()
+    except FileNotFoundError:
+        baseline = preserved(paths, base=base)
+        # Exclusive creation also rejects a concurrently placed/dangling node.
+        with before.open('x') as out:
+            json.dump(baseline, out, indent=2)
+            out.write('\n')
+        return paths, baseline, set()
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            assert key not in result, 'Duplicate preservation baseline key'
+            result[key] = value
+        return result
+
+    with preservation_file(before) as (stream, _):
+        existing = json.load(stream, object_pairs_hook=unique_object)
+    assert isinstance(existing, dict) and existing, 'Malformed preservation baseline'
+    assert {str(p) for p in paths} <= existing.keys(), 'Incomplete preservation baseline'
+    expected_absent = set()
+    for name, record in existing.items():
+        path = Path(name)
+        assert path.is_absolute() and str(path) == name and '..' not in path.parts, 'Malformed baseline path'
+        assert isinstance(record, dict), 'Malformed preservation record'
+        if record == {'state': 'missing'}:
+            expected_absent.add(path)
+        else:
+            assert set(record) == {'sha256', 'bytes', 'mode'}, 'Malformed preservation record'
+            assert isinstance(record['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', record['sha256']), 'Malformed preservation digest'
+            assert type(record['bytes']) is int and record['bytes'] >= 0, 'Malformed preservation size'
+            assert isinstance(record['mode'], str) and re.fullmatch(r'0o[0-7]{1,3}', record['mode']), 'Malformed preservation mode'
+    paths |= {Path(name) for name in existing}
+    baseline = preserved(paths, base=base, expected_absent=expected_absent)
+    assert existing == baseline, 'Protected inputs changed since pre-build baseline'
+    return paths, baseline, expected_absent
 
 
 def production_gh_api(endpoint):
@@ -232,17 +347,8 @@ def main():
 
     public_files = {p for p in args.public_root.resolve().rglob('*') if p.is_file()}
     protected = public_files | {base/name for name in ('pickteams-release.apk', 'client-config.json', 'gradle/gradle.properties', 'build-version.txt', 'jdk-path.txt', 'signing-certificate.der', 'signing.properties')} | {Path.home()/'.android/debug.keystore', signing['keystore']}
-    baseline = preserved(protected)
     before = evidence/'preservation-before.json'
-    if before.exists():
-        # A coordinator can provide a wider baseline before the remote build.
-        existing = json.loads(before.read_text())
-        assert all(existing.get(k) == v for k, v in baseline.items()), 'Protected inputs changed since pre-build baseline'
-        protected |= {Path(p) for p in existing}
-        baseline = preserved(protected)
-        assert existing == baseline
-    else:
-        before.write_text(json.dumps(baseline, indent=2)+'\n')
+    protected, baseline, expected_absent = preservation_baseline(protected, base, before)
     (evidence/'lock-acquired.txt').write_text('flock -n -E75 /tmp/pickteams-flutter-validation.lock; only serial SDK signing/offline audits, no build or install.\n')
     assert run('head', ['git', 'rev-parse', 'HEAD']).strip() == args.source_sha
     assert not run('status-before', ['git', 'status', '--porcelain'])
@@ -282,7 +388,7 @@ def main():
         assert match, 'Adaptive resource not found'
         run('adaptive', [analyzer, 'resources', 'xml', '--file', match[1], signed])
         checks = audit(signed, source, base, evidence, verified_inputs=(artifact_zip,))
-        after = preserved(protected)
+        after = preserved(protected, base=base, expected_absent=expected_absent)
         assert after == baseline, 'Protected files changed during signing/audit'
         assert public_files == {p for p in args.public_root.resolve().rglob('*') if p.is_file()}
         (evidence/'preservation-after.json').write_text(json.dumps(after, indent=2)+'\n')
