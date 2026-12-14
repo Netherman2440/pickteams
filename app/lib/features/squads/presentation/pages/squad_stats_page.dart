@@ -38,9 +38,9 @@ class SquadStatsPage extends ConsumerWidget {
             padding: const EdgeInsets.all(16),
             physics: const AlwaysScrollableScrollPhysics(),
             children: [
-              SquadRoleGoalSection(squadId: squadId),
-              const Divider(),
               ..._buildTiles(stats),
+              const Divider(),
+              SquadRoleGoalSection(squadId: squadId),
             ],
           ),
         ),

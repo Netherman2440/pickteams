@@ -2,9 +2,9 @@
 import re
 import subprocess
 
-ACCEPTED_SOURCE = '506013c42051d57aff0a2ffdf5e8feb401f89439'
-VERSION = '1.0.10'
-VERSION_CODE = 2026112701
+ACCEPTED_SOURCE = 'c411510a6900bfef4d419f57aa49de6cbf43f65a'
+VERSION = '1.0.11'
+VERSION_CODE = 2026121301
 # These files cannot change runtime behavior. Each remains subject to review.
 RELEASE_FILES = (
     'app/tool/release_contract.py',

@@ -5,6 +5,7 @@ import 'dart:js_interop';
 import 'package:app/core/widgets/probability_slider.dart';
 import 'package:app/core/widgets/lineup_header.dart';
 import 'package:app/features/matches/presentation/widgets/match_view_roster.dart';
+import 'package:app/features/matches/presentation/widgets/match_player_tile.dart';
 import 'package:app/features/squads/domain/entities/user_squad_role.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -149,7 +150,10 @@ void main() {
           'paintExtent': render.geometry?.paintExtent,
         };
       }
-      if (widget is MatchViewPlayerPanel) {
+      if (widget is MatchViewPlayerPanel || widget is MatchPlayerTile) {
+        final player = widget is MatchViewPlayerPanel
+            ? widget.player
+            : (widget as MatchPlayerTile).player;
         final texts = <Object?>[];
         void paragraphs(Element child) {
           if (child.renderObject case final RenderParagraph paragraph) {
@@ -160,9 +164,9 @@ void main() {
 
         element.visitChildElements(paragraphs);
         panels.add({
-          'id': widget.player.playerId,
-          'name': widget.player.name,
-          'ranking': widget.player.ranking.toStringAsFixed(2),
+          'id': player.playerId,
+          'name': player.name,
+          'ranking': player.ranking.toStringAsFixed(2),
           'rect': _rect(element.renderObject! as RenderBox),
           'texts': texts,
         });
@@ -174,7 +178,7 @@ void main() {
         viewport = _rect(element.renderObject! as RenderBox);
       }
       if (widget.key case final ValueKey<String> key) {
-        if (key.value.startsWith('lineup-')) {
+        if (key.value.startsWith('lineup-') || key.value.startsWith('edit-')) {
           identities[key.value] = _rect(element.renderObject! as RenderBox);
         }
       }

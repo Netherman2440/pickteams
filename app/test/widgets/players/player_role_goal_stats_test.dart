@@ -58,6 +58,8 @@ void main() {
       expect(find.text('Strzelone: +3,00 · Stracone: -1,00'), findsOneWidget);
       expect(find.text('Z zawodnikiem: 1 · Bez zawodnika: 1'), findsOneWidget);
       expect(find.text('Najlepszy gracz'), findsOneWidget);
+      await tester.ensureVisible(find.byType(DropdownButton<GoalMeasure>));
+      await tester.pumpAndSettle();
       for (final measure in GoalMeasure.values) {
         await tester.tap(find.byType(DropdownButton<GoalMeasure>));
         await tester.pumpAndSettle();
@@ -106,6 +108,8 @@ void main() {
       expect(find.text('Nie udało się pobrać porównań.'), findsOneWidget);
       expect(find.textContaining('Strzelone: +3,00'), findsNothing);
       history.fail = false;
+      await tester.ensureVisible(find.text('Ponów'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Ponów'));
       await tester.pumpAndSettle();
       expect(
@@ -116,6 +120,11 @@ void main() {
       );
       expect(history.reads, 2);
       history.matches = [];
+      tester
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position
+          .jumpTo(0);
+      await tester.pumpAndSettle();
       await tester.drag(find.byType(ListView), const Offset(0, 400));
       await tester.pumpAndSettle();
       expect(history.reads, 3);

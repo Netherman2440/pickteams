@@ -221,14 +221,14 @@ class ReleaseContractTest(unittest.TestCase):
             release.restore_analysis(path, original)
 
 
-class AcceptedPlayerReleaseTest(unittest.TestCase):
+class AcceptedJointLayoutReleaseTest(unittest.TestCase):
     def test_shared_version_and_landed_pin_replace_prior_release_contract(self):
         import audit_native_candidate
         import build_native_candidate
         import sign_native_candidate
 
-        self.assertEqual(release.ACCEPTED_SOURCE, '506013c42051d57aff0a2ffdf5e8feb401f89439')
-        self.assertEqual((release.VERSION, release.VERSION_CODE), ('1.0.10', 2026112701))
+        self.assertEqual(release.ACCEPTED_SOURCE, 'c411510a6900bfef4d419f57aa49de6cbf43f65a')
+        self.assertEqual((release.VERSION, release.VERSION_CODE), ('1.0.11', 2026121301))
         for module in (audit_native_candidate, build_native_candidate, sign_native_candidate):
             self.assertEqual((module.VERSION, module.VERSION_CODE), (release.VERSION, release.VERSION_CODE))
         self.assertEqual(build_native_candidate.UI_SOURCE, release.ACCEPTED_SOURCE)
@@ -241,14 +241,17 @@ class AcceptedPlayerReleaseTest(unittest.TestCase):
                        '6a20920d7a57109f661913bb43bccdb0f21a9f71',
                        '492f3f3eb1a19c380fd4f4066695423fcd506609',
                        'dc4f2a490e8ebeb70c8ad764de56719cba112c1f',
-                       '9260bcce63e1ea06fbe55367f319b4ed0a9b774e'):
+                       '9260bcce63e1ea06fbe55367f319b4ed0a9b774e',
+                       '506013c42051d57aff0a2ffdf5e8feb401f89439',
+                       '4ac826954a0c3ee998f9a00db73a438b80910be8',
+                       '1be913d795b1d7f810d81e8b78f27ccc0c52c416'):
             with self.subTest(source=source), self.assertRaisesRegex(AssertionError, 'Unaccepted runtime source'):
                 release.validate_metadata(dict(reviewed_ui_source=source,
                                                build_name=release.VERSION, build_number=release.VERSION_CODE,
                                                entrypoint='lib/main.dart'))
         with self.assertRaisesRegex(AssertionError, 'Release version mismatch'):
             release.validate_metadata(dict(reviewed_ui_source=release.ACCEPTED_SOURCE,
-                                           build_name='1.0.8', build_number=2026112601,
+                                           build_name='1.0.10', build_number=2026112701,
                                            entrypoint='lib/main.dart'))
 
 
