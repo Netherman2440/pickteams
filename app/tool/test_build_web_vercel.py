@@ -33,6 +33,10 @@ class VercelTargetTest(unittest.TestCase):
         self.opener = network.start()
         self.addCleanup(network.stop)
         self.opener.return_value.open.side_effect = URLError('offline fixture')
+        self.real_history_fetch = vercel.fetch_preview_history
+        history = patch.object(vercel, 'fetch_preview_history', side_effect=AssertionError('offline history fixture'))
+        self.history_fetch = history.start()
+        self.addCleanup(history.stop)
         fixtures.CandidatePolicyTest.setUp(self)
         self.git('checkout', '-q', '--detach', self.head)
         self.checkout = self.head
@@ -274,15 +278,116 @@ class VercelTargetTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'Source mode mutation'):
             self.check()
 
-    def test_preview_keeps_wrong_origin_no_origin_and_full_history_guards(self):
+    def make_shallow(self):
+        # Real depth-one transport, not a shallow marker over a complete ODB.
+        self.upstream = self.root
+        self.root = self.root.parent / 'shallow'
+        self.root.mkdir()
+        self.git('init', '-q')
+        self.git('fetch', '-q', '--depth=1', self.upstream.as_uri(), self.head)
+        self.git('checkout', '-q', '--detach', 'FETCH_HEAD')
+        self.git('remote', 'add', 'origin', 'https://github.com/Netherman2440/pickteams')
+        self.assertEqual(self.git('rev-parse', '--is-shallow-repository'), b'true\n')
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git('cat-file', '-e', release.ACCEPTED_SOURCE + '^{commit}')
+
+    def local_history_transport(self):
+        run = subprocess.run
+
+        def transport(command, **kwargs):
+            if command[:1] == ['git'] and 'fetch' in command:
+                self.assertEqual(command[-2], 'https://github.com/Netherman2440/pickteams.git')
+                self.assertEqual(kwargs['timeout'], 60)
+                self.assertEqual(kwargs['env']['GIT_TERMINAL_PROMPT'], '0')
+                self.assertEqual(kwargs['env']['GIT_ASKPASS'], '/bin/false')
+                self.assertIn('credential.helper=', command)
+                self.assertIn('http.extraHeader=', command)
+                self.assertIn('http.followRedirects=false', command)
+                self.assertIn('--no-tags', command)
+                self.assertIn('--no-write-fetch-head', command)
+                command = command[:-2] + [self.upstream.as_uri(), command[-1]]
+            return run(command, **kwargs)
+        self.history_fetch.side_effect = self.real_history_fetch
+        return patch.object(subprocess, 'run', side_effect=transport)
+
+    def test_real_shallow_fetch_restores_graph_and_builds_isolated_preview(self):
+        self.make_shallow()
+        self.github_response()
+        fetch_head = self.git('rev-parse', 'FETCH_HEAD')
+        refs = self.git('show-ref', '--head')
+        env = dict(self.env, VERCEL_GIT_PULL_REQUEST_ID='')
+        with self.local_history_transport():
+            manifest = self.build(env)
+        self.assertEqual(self.git('rev-parse', '--is-shallow-repository'), b'false\n')
+        self.assertEqual(self.git('rev-parse', 'FETCH_HEAD'), fetch_head)
+        self.assertEqual(self.git('show-ref', '--head'), refs)
+        self.assertEqual(self.git('status', '--porcelain'), b'')
+        self.history_fetch.assert_called_once_with(self.root, self.head, unshallow=True)
+        self.assertEqual(manifest['source']['checkoutCommit'], self.head)
+        self.assertEqual(manifest['source']['baseCommit'], self.base)
+        self.assertFalse(manifest['productionAccepted'])
+        self.assertFalse(manifest['promotable'])
+        self.assertFalse(list((self.root / 'app/build').rglob('release.json')))
+        with self.assertRaisesRegex(AssertionError, 'Unapproved source differences'):
+            release.verify_web_source(self.root, env)
+
+    def test_missing_exact_pr_base_is_fetched_and_checked_after_head_history(self):
+        self.make_shallow()
+        subprocess.run(['git', 'checkout', '-q', '--detach', self.base], cwd=self.upstream, check=True)
+        (self.upstream / 'base-only').write_text('new main commit\n')
+        subprocess.run(['git', 'add', '.'], cwd=self.upstream, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'advance fixture main'], cwd=self.upstream, check=True)
+        self.base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.upstream).decode().strip()
+        self.github_response()
+        with self.local_history_transport():
+            self.assertEqual(self.check(dict(self.env, VERCEL_GIT_PULL_REQUEST_ID='')), self.head)
+        self.assertEqual(self.history_fetch.call_count, 2)
+        self.assertEqual(self.history_fetch.call_args.args, (self.root, self.base))
+        self.git('merge-base', '--is-ancestor', release.ACCEPTED_SOURCE, self.base)
+
+    def test_shallow_history_failure_incomplete_fetch_and_wrong_ancestor_fail_closed(self):
+        self.make_shallow()
+        with patch.object(release, 'install_flutter') as sdk:
+            with self.assertRaisesRegex(AssertionError, 'offline history fixture'):
+                vercel.build_vercel(self.root / 'app', self.env)
+            self.history_fetch.side_effect = None
+            with self.assertRaisesRegex(AssertionError, 'Preview requires complete history'):
+                vercel.build_vercel(self.root / 'app', self.env)
+            unrelated = self.git('-c', 'user.name=Synthetic', '-c', 'user.email=fixture@invalid',
+                                 'commit-tree', self.git('rev-parse', 'HEAD^{tree}').decode().strip(),
+                                 input=b'unrelated root\n').decode().strip()
+            with self.local_history_transport(), patch.object(release, 'ACCEPTED_SOURCE', unrelated):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    vercel.build_vercel(self.root / 'app', self.env)
+            sdk.assert_not_called()
+        self.assertFalse((self.root / 'app/build/vercel-web').exists())
+
+    def test_shallow_production_and_invalid_preview_metadata_never_fetch(self):
+        self.make_shallow()
+        for changes in ({'VERCEL_GIT_COMMIT_SHA': 'a' * 40},
+                        {'VERCEL_GIT_PULL_REQUEST_ID': 'invalid'},
+                        {'VERCEL_GIT_REPO_SLUG': 'other'},
+                        {'VERCEL_ENV': 'production', 'VERCEL_TARGET_ENV': 'production',
+                         'VERCEL_GIT_COMMIT_REF': 'main', 'VERCEL_GIT_PULL_REQUEST_ID': ''}):
+            with self.subTest(changes=changes), patch.object(release, 'install_flutter') as sdk:
+                with redirect_stdout(StringIO()), self.assertRaises((AssertionError, subprocess.CalledProcessError)):
+                    vercel.build_vercel(self.root / 'app', dict(self.env, **changes))
+                sdk.assert_not_called()
+                self.history_fetch.assert_not_called()
+
+    def test_history_transport_errors_are_bounded_and_sanitized(self):
+        for error in (OSError('private transport detail'), subprocess.CalledProcessError(1, 'private'),
+                      subprocess.TimeoutExpired('private', 60)):
+            with patch.object(subprocess, 'run', side_effect=error), \
+                    self.assertRaisesRegex(AssertionError, '^Public Preview history unavailable$'):
+                self.real_history_fetch(self.root, self.head, unshallow=True)
+
+    def test_preview_keeps_wrong_origin_and_no_origin_guards(self):
         self.git('remote', 'set-url', 'origin', 'https://untrusted.invalid/repo')
         with self.assertRaisesRegex(AssertionError, 'Unexpected source origin'):
             self.check()
         self.git('remote', 'remove', 'origin')
         self.assertEqual(self.check(), self.head)
-        self.put('.git/shallow', self.base + '\n')
-        with self.assertRaisesRegex(AssertionError, 'Preview requires complete history'):
-            self.check()
 
     def test_production_rejects_feature_before_sdk_but_builds_accepted_fixture(self):
         env = dict(self.env, VERCEL_ENV='production', VERCEL_TARGET_ENV='production',
@@ -299,6 +404,7 @@ class VercelTargetTest(unittest.TestCase):
         self.assertEqual(json.loads((output / 'release.json').read_bytes()), manifest)
         self.assertFalse((output / 'preview.json').exists())
         self.opener.assert_not_called()
+        self.history_fetch.assert_not_called()
 
     def test_target_change_during_compile_cannot_publish(self):
         # Mutable caller env and physical HEAD cannot change the policy identity.

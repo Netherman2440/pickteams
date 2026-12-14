@@ -20,6 +20,28 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def fetch_preview_history(root, commit, *, unshallow=False):
+    """Read immutable objects from the fixed public upstream, never from origin.
+
+    Fetching does not prove ancestry. Callers must still check the complete
+    local graph. No branch, tag, remote, FETCH_HEAD or worktree is updated.
+    Disable credentials and redirects; provider secrets are not needed.
+    """
+    assert re.fullmatch(r'[a-f0-9]{40}', commit), 'Invalid history SHA'
+    command = ['git', '-c', 'credential.helper=', '-c', 'core.askPass=',
+               '-c', 'http.extraHeader=', '-c', 'http.followRedirects=false',
+               'fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head']
+    if unshallow:
+        command.append('--unshallow')
+    command.extend(['https://github.com/Netherman2440/pickteams.git', commit])
+    try:
+        subprocess.run(command, cwd=root, check=True, timeout=60,
+                       env=dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_ASKPASS='/bin/false'),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        raise AssertionError('Public Preview history unavailable') from None
+
+
 def github_preview_pr(root, ref, commit):
     """Resolve public PR evidence once, never infer a PR from a branch alone.
 
@@ -61,6 +83,10 @@ def github_preview_pr(root, ref, commit):
     base = pr['base'].get('sha')
     assert pr['base'].get('ref') == 'main', 'Untrusted GitHub PR base'
     assert isinstance(base, str) and re.fullmatch(r'[a-f0-9]{40}', base), 'Invalid GitHub PR base SHA'
+    available = subprocess.run(['git', 'cat-file', '-e', base + '^{commit}'], cwd=root,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if available.returncode:
+        fetch_preview_history(root, base)
     subprocess.run(['git', 'merge-base', '--is-ancestor', release.ACCEPTED_SOURCE, base],
                    cwd=root, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return {'pullRequest': number, 'baseCommit': base, 'pullRequestAuthority': 'github-open-pr'}
@@ -96,6 +122,10 @@ def target_context(root, env):
         return {'target': target, 'checkoutCommit': commit}
     assert ref != 'main', 'Preview requires a feature branch'
     assert isinstance(pr, str) and (pr == '' or re.fullmatch(r'[1-9][0-9]{0,8}', pr)), 'Malformed Vercel PR ID'
+    shallow = git('rev-parse', '--is-shallow-repository')
+    assert shallow in ('true', 'false'), 'Unknown history state'
+    if shallow == 'true':
+        fetch_preview_history(root, commit, unshallow=True)
     assert git('rev-parse', '--is-shallow-repository') == 'false', 'Preview requires complete history'
     subprocess.run(['git', 'merge-base', '--is-ancestor', release.ACCEPTED_SOURCE, commit],
                    cwd=root, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
