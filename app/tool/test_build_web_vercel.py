@@ -435,12 +435,22 @@ class ActualFeatureHistoryTest(unittest.TestCase):
             subprocess.run(['git', 'clone', '-q', '--shared', '--no-checkout', str(release.APP.parent), str(root)], check=True)
             subprocess.run(['git', 'checkout', '-q', '--detach', sha], cwd=root, check=True)
             subprocess.run(['git', 'remote', 'set-url', 'origin', 'https://github.com/Netherman2440/pickteams'], cwd=root, check=True)
-            with self.assertRaisesRegex(AssertionError, 'Unapproved source differences'):
-                release.verify_web_source(root, {})
             env = {'VERCEL': '1', 'VERCEL_ENV': 'preview', 'VERCEL_TARGET_ENV': 'preview',
                    'VERCEL_GIT_PROVIDER': 'github', 'VERCEL_GIT_REPO_OWNER': 'Netherman2440',
                    'VERCEL_GIT_REPO_SLUG': 'pickteams', 'VERCEL_GIT_COMMIT_SHA': sha,
                    'VERCEL_GIT_COMMIT_REF': 'limen/issue-79-player-profile-stats', 'VERCEL_GIT_PULL_REQUEST_ID': '80'}
+            # The live pin has advanced past #80. Neither target can accept that stale checkout.
+            with self.assertRaises(subprocess.CalledProcessError):
+                vercel.VercelPreviewSource(root, env)
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.verify_web_source(root, {})
+
+            # Replay #80 against the actual 1.0.8 runtime it was based on.
+            historical_runtime = '66bb7c9ea52fe7853b8e350d5531e4f3a384ebf4'
+            for module in (release, contract):
+                self.enterContext(patch.object(module, 'ACCEPTED_SOURCE', historical_runtime))
+            with self.assertRaisesRegex(AssertionError, 'Unapproved source differences'):
+                release.verify_web_source(root, {})
             for stage in ('before-sdk', 'after-sdk-before-pub-get',
                           'after-pub-get-and-checked-analysis-restore',
                           'after-compiler-and-checked-analysis-restore'):
