@@ -30,6 +30,11 @@
 - Pull requests need: concise summary, linked issue, screenshots or terminal output for UI/CLI changes, test plan (commands run), and any Supabase migration IDs.
 - Request at least one review; mark blockers clearly and convert to draft if awaiting backend credentials.
 
+## Limen 1.0 pilot
+- Keep the 1.0 watcher off until the previous integration no longer handles this repository. Require `taskOwnerIds` on the host for this public repository. Only the pinned owner may write and assign a fresh task; never dispatch public reports directly.
+- For an approved task, apply `review` before `run:pickteams-pilot`. Do not use `fast` or `ready-fast`. Require independent review of the current PR head.
+- In a 1.0 run, the host handles publication. Builders and reviewers must not push, open a second PR, merge or deploy. The coordinator delivery rules below do not grant those permissions to a run.
+
 ## Domyślne dostarczenie zmian
 - W pracy Limena push gałęzi zadania i otwarcie PR mają stałą zgodę właściciela — ZAWSZE, bez ponownego pytania. Domyślnym dostarczeniem jest push gałęzi zadania i draft PR do przeglądu. Nie wypychaj bezpośrednio na `main`.
 - Koordynator prowadzi zgłoszenie od implementacji przez testy i niezależny przegląd aż do otwartego PR. Potwierdza na GitHubie adres PR, stan draft i SHA. Lokalny commit, zakończony job ani plik przekazania nie kończą zadania. W opisie draftu podaj faktycznie wykonane testy, dowody i otwarte blokady; brak urządzenia lub innej weryfikacji opisz w drafcie, nie oznaczaj jej jako zaliczonej.
