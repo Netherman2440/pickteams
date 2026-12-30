@@ -20,6 +20,13 @@ RELEASE_FILES = (
 )
 
 
+# Review the pilot as a pair, not as permission for future policy edits.
+LIMEN_POLICY_BLOBS = {
+    '.github/limen.json': '98780f1cb2478e049bb66a27ca193e26b3f29a71',
+    'AGENTS.md': '4a3d43d877b371f74c2c316e8146103b88083ad5',
+}
+
+
 # Flutter 3.47.9 pub-get migration, restored before exact-config analysis/build.
 ANALYSIS_MIGRATION = b'''analyzer:
   exclude:
@@ -78,8 +85,13 @@ def verify_source_history(root):
         return subprocess.check_output(['git', *args], cwd=root)
 
     subprocess.run(['git', 'merge-base', '--is-ancestor', ACCEPTED_SOURCE, 'HEAD'], cwd=root, check=True)
-    changed = git('diff', '--name-only', ACCEPTED_SOURCE, 'HEAD').decode().splitlines()
-    assert set(changed) <= set(RELEASE_FILES) | {'app/pubspec.yaml', 'app/.gitignore'}, 'Unapproved source differences'
+    changed = set(git('diff', '--no-renames', '--name-only', ACCEPTED_SOURCE, 'HEAD').decode().splitlines())
+    if changed.intersection(LIMEN_POLICY_BLOBS):
+        entries = git('ls-tree', 'HEAD', '--', *LIMEN_POLICY_BLOBS).decode().splitlines()
+        expected = [f'100644 blob {oid}\t{path}' for path, oid in sorted(LIMEN_POLICY_BLOBS.items())]
+        assert entries == expected, 'Unapproved Limen policy'
+        changed.difference_update(LIMEN_POLICY_BLOBS)
+    assert changed <= set(RELEASE_FILES) | {'app/pubspec.yaml', 'app/.gitignore'}, 'Unapproved source differences'
     if 'app/.gitignore' in changed:
         accepted_ignore = git('show', ACCEPTED_SOURCE + ':app/.gitignore')
         expected_ignore = accepted_ignore + WEB_OUTPUT_IGNORE

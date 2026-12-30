@@ -1,0 +1,5 @@
+{
+  "review": "always",
+  "merge": "owner",
+  "context": ["spec/vision.md", ".agents/limen/styleguide.md"]
+}
