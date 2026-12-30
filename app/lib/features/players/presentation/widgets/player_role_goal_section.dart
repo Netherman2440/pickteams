@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/player_goal_comparison_provider.dart';
 import '../../domain/services/player_goal_comparison.dart';
+import 'player_role_goal_values.dart';
 
 String goalDeltaText(double? value) {
   if (value == null) return 'Brak danych';
@@ -11,9 +12,7 @@ String goalDeltaText(double? value) {
 }
 
 const roleGoalExplanation =
-    'Porównanie wyników drużyny, nie wpływ zawodnika. '
-    'Różnica średniej goli na mecz: z zawodnikiem po tej stronie minus '
-    'mecze bez niego w obu drużynach.';
+    'Porównujemy, ile goli drużyna średnio strzela i traci, gdy zawodnik gra, a ile w meczach bez niego.';
 
 class RoleGoalValues extends StatelessWidget {
   const RoleGoalValues({super.key, required this.role, required this.result});
@@ -60,8 +59,8 @@ class PlayerRoleGoalSection extends ConsumerWidget {
           'Gole według strony',
           style: Theme.of(context).textTheme.titleLarge,
         ),
+
         const Text(roleGoalExplanation),
-        const SizedBox(height: 12),
         comparison.when(
           loading: () => const CircularProgressIndicator(),
           error: (_, _) => Column(
@@ -78,10 +77,21 @@ class PlayerRoleGoalSection extends ConsumerWidget {
           data: (values) => Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              for (final role in GoalRole.values) ...[
-                RoleGoalValues(role: role, result: values[role]!),
-                const SizedBox(height: 12),
-              ],
+              for (final role in GoalRole.values)
+                PlayerRoleGoalValues(role: role, result: values[role]!),
+              ExpansionTile(
+                title: const Text('Średnie i liczba meczów'),
+                tilePadding: const EdgeInsets.symmetric(horizontal: 8),
+                childrenPadding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 8,
+                ),
+                expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final role in GoalRole.values)
+                    PlayerRoleGoalDetails(role: role, result: values[role]!),
+                ],
+              ),
             ],
           ),
         ),

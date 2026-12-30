@@ -24,13 +24,29 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> details(WidgetTester tester) async {
+    final disclosure = find.text('Średnie i liczba meczów');
+    await tester.ensureVisible(disclosure);
+    await tester.tap(disclosure);
+    await tester.pumpAndSettle();
+  }
+
   testWidgets(
     'actual player and squad pages show identical role values and counts',
     (tester) async {
       await open(tester);
       expect(find.textContaining('SYNTHETIC DATA'), findsOneWidget);
-      expect(find.text('Strzelone: +3,00 · Stracone: -1,00'), findsOneWidget);
-      expect(find.text('Strzelone: +3,00 · Stracone: +2,00'), findsOneWidget);
+      expect(find.text('+3,00'), findsNWidgets(2));
+      expect(find.text('-1,00'), findsOneWidget);
+      expect(find.text('+2,00'), findsOneWidget);
+      expect(find.text('5,00 z graczem · 2,00 bez'), findsNothing);
+      await details(tester);
+      expect(find.text('5,00 z graczem · 2,00 bez'), findsOneWidget);
+      expect(find.text('2,00 z graczem · 3,00 bez'), findsOneWidget);
+      expect(find.text('6,00 z graczem · 3,00 bez'), findsOneWidget);
+      expect(find.text('4,00 z graczem · 2,00 bez'), findsOneWidget);
+      expect(find.textContaining('gola / mecz ·'), findsNothing);
+      expect(find.text('Jak czytać te liczby?'), findsNothing);
       expect(
         find.text('Z zawodnikiem: 1 · Bez zawodnika: 1'),
         findsNWidgets(2),
@@ -42,6 +58,8 @@ void main() {
       expect(find.text('Strzelone: +3,00 · Stracone: -1,00'), findsOneWidget);
       expect(find.text('Z zawodnikiem: 1 · Bez zawodnika: 1'), findsOneWidget);
       expect(find.text('Najlepszy gracz'), findsOneWidget);
+      await tester.ensureVisible(find.byType(DropdownButton<GoalMeasure>));
+      await tester.pumpAndSettle();
       for (final measure in GoalMeasure.values) {
         await tester.tap(find.byType(DropdownButton<GoalMeasure>));
         await tester.pumpAndSettle();
@@ -90,28 +108,44 @@ void main() {
       expect(find.text('Nie udało się pobrać porównań.'), findsOneWidget);
       expect(find.textContaining('Strzelone: +3,00'), findsNothing);
       history.fail = false;
+      await tester.ensureVisible(find.text('Ponów'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Ponów'));
       await tester.pumpAndSettle();
-      expect(find.text('Strzelone: +3,00 · Stracone: -1,00'), findsOneWidget);
+      expect(
+        squad
+            ? find.text('Strzelone: +3,00 · Stracone: -1,00')
+            : find.text('-1,00'),
+        findsOneWidget,
+      );
       expect(history.reads, 2);
       history.matches = [];
+      tester
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position
+          .jumpTo(0);
+      await tester.pumpAndSettle();
       await tester.drag(find.byType(ListView), const Offset(0, 400));
       await tester.pumpAndSettle();
       expect(history.reads, 3);
       expect(find.textContaining('Strzelone: +3,00'), findsNothing);
-      expect(find.textContaining('Strzelone: Brak danych'), findsWidgets);
+      expect(
+        squad
+            ? find.textContaining('Strzelone: Brak danych')
+            : find.text('Brak danych'),
+        findsWidgets,
+      );
     });
   }
   testWidgets('missing samples show counts and Brak danych, not a zero delta', (
     tester,
   ) async {
     await open(tester, history: RoleHistory()..matches = [goalMatch()]);
+    expect(find.text('Brak danych'), findsWidgets);
+    await details(tester);
     expect(find.text('Z zawodnikiem: 1 · Bez zawodnika: 0'), findsOneWidget);
     expect(find.text('Z zawodnikiem: 0 · Bez zawodnika: 0'), findsOneWidget);
-    expect(
-      find.text('Strzelone: Brak danych · Stracone: Brak danych'),
-      findsNWidgets(2),
-    );
+    expect(find.textContaining('gola / mecz ·'), findsNothing);
   });
   testWidgets(
     'loading is not missing data; narrow large-text section has no overflow',

@@ -60,7 +60,10 @@ class ReleaseContractTest(unittest.TestCase):
 
     def test_wrong_version_or_code_is_rejected(self):
         for version in ('1.0.4+2026111301', '1.0.5+2026111501',
-                        '1.0.7+2026111701', '1.0.8+2026111701'):
+                        '1.0.7+2026111701', '1.0.8+2026112601',
+                        '1.0.9+2026112602', '1.0.10+2026112701',
+                        '1.0.11+2026121301', '1.0.11+2026121401',
+                        '1.0.12+2026121301'):
             with self.subTest(version=version):
                 self.put('app/pubspec.yaml', 'name: app\nversion: ' + version + '\n')
                 self.commit()
@@ -221,31 +224,45 @@ class ReleaseContractTest(unittest.TestCase):
             release.restore_analysis(path, original)
 
 
-class AcceptedJointReleaseTest(unittest.TestCase):
+class AcceptedAndroidBackReleaseTest(unittest.TestCase):
     def test_shared_version_and_landed_pin_replace_prior_release_contract(self):
         import audit_native_candidate
         import build_native_candidate
         import sign_native_candidate
 
-        self.assertEqual(release.ACCEPTED_SOURCE, '66bb7c9ea52fe7853b8e350d5531e4f3a384ebf4')
-        self.assertEqual((release.VERSION, release.VERSION_CODE), ('1.0.8', 2026112601))
+        self.assertEqual(release.ACCEPTED_SOURCE, '6a219796df8b845f390d8618fa85857cb518d365')
+        self.assertEqual((release.VERSION, release.VERSION_CODE), ('1.0.12', 2026121401))
         for module in (audit_native_candidate, build_native_candidate, sign_native_candidate):
             self.assertEqual((module.VERSION, module.VERSION_CODE), (release.VERSION, release.VERSION_CODE))
         self.assertEqual(build_native_candidate.UI_SOURCE, release.ACCEPTED_SOURCE)
-        # The earlier three-PR runtime/descriptor and prior pins are not this release.
-        for source in ('e3a36d6928b653138e4c513d77a83fa844b30b16',
+        # Released and superseded runtime/descriptor pins are not this release.
+        for source in ('6383c1cf3363cddeebcfe22395183df84f153cc1',
+                       '179df8dc5802c4cf55a14bd3dc9c4ac50273911d',
+                       '1684ba3cb0b492f213538851ac27ae81525a6aba',
+                       '66bb7c9ea52fe7853b8e350d5531e4f3a384ebf4',
+                       'e3a36d6928b653138e4c513d77a83fa844b30b16',
                        '6a20920d7a57109f661913bb43bccdb0f21a9f71',
                        '492f3f3eb1a19c380fd4f4066695423fcd506609',
                        'dc4f2a490e8ebeb70c8ad764de56719cba112c1f',
-                       '9260bcce63e1ea06fbe55367f319b4ed0a9b774e'):
+                       '9260bcce63e1ea06fbe55367f319b4ed0a9b774e',
+                       '506013c42051d57aff0a2ffdf5e8feb401f89439',
+                       '4ac826954a0c3ee998f9a00db73a438b80910be8',
+                       '1be913d795b1d7f810d81e8b78f27ccc0c52c416',
+                       'c411510a6900bfef4d419f57aa49de6cbf43f65a',
+                       'f6088b2a3bcc8df5f7a2be8cad4d1dfb2ab43ff0',
+                       '9257047afae7c1f6a40d5223bf251cfc9bb629f7',
+                       'c9331854c247fcca1494f3e1b5725b633c946180'):
             with self.subTest(source=source), self.assertRaisesRegex(AssertionError, 'Unaccepted runtime source'):
                 release.validate_metadata(dict(reviewed_ui_source=source,
                                                build_name=release.VERSION, build_number=release.VERSION_CODE,
                                                entrypoint='lib/main.dart'))
-        with self.assertRaisesRegex(AssertionError, 'Release version mismatch'):
-            release.validate_metadata(dict(reviewed_ui_source=release.ACCEPTED_SOURCE,
-                                           build_name='1.0.7', build_number=2026111701,
-                                           entrypoint='lib/main.dart'))
+        for version, code in (('1.0.9', 2026112602), ('1.0.10', 2026112701),
+                              ('1.0.11', 2026121301), ('1.0.11', release.VERSION_CODE),
+                              (release.VERSION, 2026121301)):
+            with self.subTest(version=version, code=code), self.assertRaisesRegex(AssertionError, 'Release version mismatch'):
+                release.validate_metadata(dict(reviewed_ui_source=release.ACCEPTED_SOURCE,
+                                               build_name=version, build_number=code,
+                                               entrypoint='lib/main.dart'))
 
 
 if __name__ == '__main__':

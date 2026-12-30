@@ -294,7 +294,7 @@ void main() {
     }
   });
 
-  for (final width in [360.0, 430.0]) {
+  for (final width in [360.0, 430.0, 1920.0]) {
     for (final kind in [PointerDeviceKind.touch, PointerDeviceKind.mouse]) {
       for (final save in [false, true]) {
         testWidgets(

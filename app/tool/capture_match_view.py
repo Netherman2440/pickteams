@@ -1,4 +1,5 @@
 """Source-pinned real RootShell captures; normal pointer/wheel input only."""
+from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
 import os
@@ -69,38 +70,50 @@ def header_totals(metrics):
 
 
 def check_header(metrics, collapsed=False):
-    """Team totals live in the expanded stacked header, never in the footer.
+    """Names and effective totals stay visible; only badges shrink on scroll.
 
-    Expanded: each column shows badge, name, then its 'Ranking: ' total,
-    centered on the badge. Collapsed: only the pinned color badges remain.
+    Match view shows both totals for owners, readers and guests. Check their
+    actual values against the roster, including the larger-team substitute
+    adjustment. None checks an intermediate collapse position.
     """
     viewport = metrics['viewport']
     teams = metrics['teams']
     assert teams, 'No teams'
-    badges = {side: metrics['identities'][f'lineup-{side}-badge']
-              for side in ['home', 'away']}
-    names = {side: label_rects(metrics, teams[side]['name'])
-             for side in ['home', 'away']}
-    header_total = header_totals(metrics)
-    if collapsed:
-        assert not header_total, f'Totals must hide when collapsed: {header_total}'
-        for side in ['home', 'away']:
-            assert not names[side], f'Team name must hide when collapsed: {side}'
-            assert badges[side][2:] == [16, 16], badges[side]
-        return
-    assert len(header_total) == 2, header_total
     geometry = metrics['headerGeometry']
-    header_bottom = viewport[1] + geometry['paintExtent']
-    ordered = sorted(header_total, key=lambda total: total['rect'][0])
+    clip = [*viewport[:3], geometry['paintExtent']]
+    midpoint = viewport[0] + viewport[2] / 2
+    rosters = {side: [Decimal(p['ranking']) for p in metrics['panels']
+                     if (p['rect'][0] < midpoint) == (side == 'home')]
+               for side in ['home', 'away']}
+    totals = header_totals(metrics)
+    assert len(totals) == 2, totals
+    ordered = sorted(totals, key=lambda total: total['rect'][0])
+    size = 48 - min(32, max(0, geometry['scrollOffset']))
+    if collapsed is not None:
+        assert abs(size - (16 if collapsed else 48)) < .1, geometry
     for side, total in zip(['home', 'away'], ordered):
-        badge = badges[side]
-        assert badge[2:] == [48, 48], badge
-        assert len(names[side]) == 1, (side, names[side])
-        name = names[side][0]
+        badge = metrics['identities'][f'lineup-{side}-badge']
+        assert all(abs(dimension - size) < .1 for dimension in badge[2:]), badge
+        names = label_rects(metrics, teams[side]['name'])
+        assert len(names) == 1, (side, names)
+        name = names[0]
+        ranks = rosters[side]
+        assert ranks, f'No roster for {side}'
+        expected = sum(ranks)
+        if len(ranks) > len(rosters['away' if side == 'home' else 'home']):
+            expected *= Decimal(len(ranks) - 1) / len(ranks)
+        expected = expected.quantize(Decimal('.1'), rounding=ROUND_HALF_UP)
+        assert total['text'] == f'Ranking: {expected}', (side, total, expected)
+        assert badge[1] + badge[3] <= name[1] + .1, 'Badge overlaps its name'
         assert total['rect'][1] >= name[1] + name[3] - .1, 'Total above its name'
-        assert abs(total['rect'][0] + total['rect'][2] / 2
-                   - (badge[0] + badge[2] / 2)) < .1, 'Total not centered in its column'
-        assert total['rect'][1] + total['rect'][3] <= header_bottom + .1, 'Total outside the header'
+        # Each full identity must fit its own column and the painted header,
+        # not merely exist in the render tree behind a clip or the roster.
+        column = [viewport[0] if side == 'home' else midpoint,
+                  clip[1], viewport[2] / 2, clip[3]]
+        for rect in [badge, name, total['rect']]:
+            assert rect[2] > 0 and rect[3] > 0 and inside(rect, column), (side, rect, column)
+            assert abs(rect[0] + rect[2] / 2
+                       - (badge[0] + badge[2] / 2)) < .1, 'Identity not centered in its column'
 
 
 def check_score(metrics, home, away):
@@ -123,7 +136,7 @@ def clear_region(metrics):
     header_bottom = viewport[1]
     if metrics.get('headerGeometry'):
         # Everything the pinned header paints is excluded, including the
-        # totals that now live inside it and hide once it collapses.
+        # names and totals that stay visible after it collapses.
         header_bottom = max(
             header_bottom,
             viewport[1] + metrics['headerGeometry']['paintExtent'],
@@ -295,7 +308,9 @@ def capture(url, output, case_filter=None):
                         fields = page.get_by_role('textbox')
                         assert fields.count() == 2
                         boxes = fields.evaluate_all('(els)=>els.map(e=>e.getBoundingClientRect().toJSON())')
-                        home = next(b for b in boxes if b['right'] < width / 2)
+                        # Native input padding can cross the column edge;
+                        # identify its side by center, then verify Home focus.
+                        home = next(b for b in boxes if b['x'] + b['width'] / 2 < width / 2)
                         page.mouse.click(home['x'] + home['width'] / 2, home['y'] + home['height'] / 2)
                         page.wait_for_function("document.activeElement?.tagName === 'INPUT' && document.activeElement.value === 'Niebiescy'")
                         page.keyboard.press('Control+A')
@@ -340,8 +355,8 @@ def capture(url, output, case_filter=None):
                                 clip = [*metrics['viewport'][:3], header['paintExtent']]
                                 clipped = []
                                 for side in ['home', 'away']:
-                                    # The header shows either the complete
-                                    # identity or only badges; both must fit.
+                                    # Complete identity stays visible throughout
+                                    # collapse; all text and badges must fit.
                                     items = [('badge', metrics['identities'][f'lineup-{side}-badge'])]
                                     items += [('name', rect)
                                               for rect in label_rects(metrics, metrics['teams'][side]['name'])]
@@ -356,6 +371,7 @@ def capture(url, output, case_filter=None):
                                     check_viewport(item['dom'], (width, 640))
                                     assert abs(actual - fraction) < .02, (actual, fraction)
                                     assert not clipped, clipped
+                                    check_header(metrics, collapsed=None)
                                 except Exception as error:
                                     probe['errors'].append(str(error))
                         except Exception:
