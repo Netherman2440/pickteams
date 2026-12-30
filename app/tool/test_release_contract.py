@@ -51,6 +51,41 @@ class ReleaseContractTest(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, 'Unapproved source differences'):
                     release.verify_source(self.root)
 
+    def test_limen_policy_requires_both_reviewed_regular_files(self):
+        source = Path(__file__).resolve().parents[2]
+        policy = '.github/limen.json'
+        self.put(policy, (source / policy).read_text())
+        self.commit()
+        with self.assertRaisesRegex(AssertionError, 'Unapproved Limen policy'):
+            release.verify_source(self.root)
+
+        self.put('AGENTS.md', (source / 'AGENTS.md').read_text())
+        self.commit()
+        expected = self.git('rev-parse', 'HEAD').strip()
+        self.assertEqual(release.verify_source(self.root), expected)
+        for name in (policy, 'AGENTS.md'):
+            for change in ('content', 'executable', 'symlink', 'deleted'):
+                with self.subTest(path=name, change=change):
+                    self.git('reset', '--hard', expected)
+                    path = self.root / name
+                    if change == 'content':
+                        self.put(name, 'unreviewed policy\n')
+                    elif change == 'executable':
+                        path.chmod(0o755)
+                    else:
+                        path.unlink()
+                        if change == 'symlink':
+                            path.symlink_to('other')
+                    self.commit()
+                    with self.assertRaisesRegex(AssertionError, 'Unapproved Limen policy'):
+                        release.verify_source(self.root)
+
+        self.git('reset', '--hard', expected)
+        self.put('.github/other.json', '{}\n')
+        self.commit()
+        with self.assertRaisesRegex(AssertionError, 'Unapproved source differences'):
+            release.verify_source(self.root)
+
     def test_pubspec_dependency_change_is_rejected(self):
         with (self.root / 'app/pubspec.yaml').open('a') as out:
             out.write('dependencies: changed\n')
