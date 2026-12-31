@@ -30,6 +30,7 @@ Widget lineupFixture({
   double scale = 1,
   bool longNames = false,
   bool savedScore = true,
+  double? homeWinProbability = .52,
   bool wideRankings = false,
   bool guest = false,
   int? awayCount,
@@ -49,6 +50,7 @@ Widget lineupFixture({
     match: fixtureMatch(
       homeScore: savedScore ? 14 : null,
       awayScore: savedScore ? 5 : null,
+      homeWinProbability: homeWinProbability,
       homeIds: players.take(count).map((p) => p.playerId).toList(),
       awayIds: players
           .skip(count)

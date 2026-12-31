@@ -4,7 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import 'package:app/core/app_theme.dart';
-import 'package:app/core/root_shell.dart';
+import 'package:app/core/app_router.dart' show buildRootShell;
 import 'package:app/features/auth/domain/entities/auth_entity.dart';
 import 'package:app/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:app/features/draft/domain/repositories/draft_acceptance_repository.dart';
@@ -104,11 +104,12 @@ class PlayerListsFixture extends StatefulWidget {
 
 class _PlayerListsFixtureState extends State<PlayerListsFixture> {
   late final GoRouter router = GoRouter(
-    initialLocation: '/squads/fixture/${widget.page}',
+    initialLocation: widget.page == 'match'
+        ? '/squads/fixture/matches/match'
+        : '/squads/fixture/${widget.page}',
     routes: [
       ShellRoute(
-        builder: (context, state, child) =>
-            RootShell(location: state.uri.toString(), child: child),
+        builder: buildRootShell,
         routes: [
           GoRoute(
             path: '/squads/:squadId/selection',
@@ -314,6 +315,7 @@ class _FixtureDraft extends DraftSessionNotifier {
 MatchDetailsDto fixtureMatch({
   int? homeScore,
   int? awayScore,
+  double? homeWinProbability = .52,
   List<String>? homeIds,
   List<String>? awayIds,
   String? tournamentId,
@@ -347,7 +349,7 @@ MatchDetailsDto fixtureMatch({
     tournamentId: tournamentId,
     homeScore: homeScore,
     awayScore: awayScore,
-    homeWinProbability: .52,
+    homeWinProbability: homeWinProbability,
     homeTeam: withoutTeams
         ? null
         : team(

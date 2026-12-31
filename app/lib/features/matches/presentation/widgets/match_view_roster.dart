@@ -23,6 +23,7 @@ class MatchViewRoster extends StatelessWidget {
     required this.onPlayerTap,
     required this.footer,
     required this.gap,
+    this.minimumViewportHeight,
   });
 
   final List<PlayerDto> home;
@@ -30,6 +31,9 @@ class MatchViewRoster extends StatelessWidget {
   final ValueChanged<PlayerDto> onPlayerTap;
   final Widget footer;
   final double gap;
+
+  /// Keep the view-mode row pitch when controls take space above the scroll view.
+  final double? minimumViewportHeight;
 
   @override
   Widget build(BuildContext context) => SliverLayoutBuilder(
@@ -49,7 +53,7 @@ class MatchViewRoster extends StatelessWidget {
                 MediaQuery.textScalerOf(context).scale(14) * 1.35 * 2 + 16,
             minimumHeight: math.max(
               0,
-              constraints.viewportMainAxisExtent -
+              (minimumViewportHeight ?? constraints.viewportMainAxisExtent) -
                   constraints.precedingScrollExtent -
                   12,
             ),

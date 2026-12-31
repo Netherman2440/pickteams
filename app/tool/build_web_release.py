@@ -16,7 +16,8 @@ from urllib.request import urlopen
 
 from contextlib import contextmanager
 
-from release_contract import ACCEPTED_SOURCE, restore_analysis, verify_source_history
+from release_contract import (ACCEPTED_SOURCE, LIMEN_POLICY_BLOBS, RELEASE_FILES, WEB_OUTPUT_IGNORE,
+                              restore_analysis, validate_version, verify_source_history)
 
 FLUTTER_VERSION = "3.47.9"
 FLUTTER_REVISION = "c197ca5199e9ee5661e865596c9c07294dfab51c"
@@ -205,7 +206,14 @@ def checked_web_controls(root, env):
 
 
 def verify_web_source(root, env):
-    """Full source admission plus one checked, unstaged web materialization."""
+    """Release admission remains strict even when passed a preview environment."""
+    head = _verify_web_checkout(root, env)
+    assert verify_source_history(root) == head, 'Source HEAD changed'
+    return head
+
+
+def _verify_web_checkout(root, env):
+    """Physical checkout and provider controls; callers must also verify history."""
     def git(*args):
         return subprocess.check_output(['git', *args], cwd=root)
 
@@ -279,7 +287,6 @@ def verify_web_source(root, env):
             while chunk := os.read(fd, 1024 * 1024):
                 digest.update(chunk)
             assert digest.hexdigest().encode() == oid, 'Source byte mutation'
-    assert verify_source_history(root) == head, 'Source HEAD changed'
     return head
 
 
@@ -413,14 +420,20 @@ def web_control_diagnostics(root):
     return report
 
 
-def verify_source_stage(root, stage):
-    """Recheck immutable source and web controls at every existing build stage."""
-    print(f"Release source check: {stage}", flush=True)
+@contextmanager
+def _web_diagnostics(root):
     try:
-        commit = verify_web_source(root, os.environ)
+        yield
     except (AssertionError, OSError, ValueError, RecursionError, subprocess.CalledProcessError):
         print('Web control diagnostics: ' + json.dumps(web_control_diagnostics(root), sort_keys=True), flush=True)
         raise
+
+
+def verify_source_stage(root, stage):
+    """Recheck immutable source and web controls at every existing build stage."""
+    print(f"Release source check: {stage}", flush=True)
+    with _web_diagnostics(root):
+        commit = verify_web_source(root, os.environ)
     print(f"Release source verified: {stage} {commit}", flush=True)
     return commit
 
@@ -1060,13 +1073,10 @@ def _candidate_public_type(raw, kind, asset_keys=()):
         raise AssertionError('Unknown public payload role')
 
 
-def build_candidate(app, env, flutter):
-    """Compile an unaccepted PR tree. This entrypoint cannot emit release.json."""
-    source = CandidateSource(app.parent, env)
-    output, config, version, commit = _compile_web(app, env, flutter, source.verify_stage)
-    raw_config = json.dumps(config).encode()
+def _checked_public_files(app, output, version, checkout):
+    """Both kinds of unaccepted build must have a closed public payload."""
     allowed, source_hashes, public_revision = _candidate_public_payload(app)
-    assert public_revision == source.identity['checkoutCommit'], 'Public input source context changed'
+    assert public_revision == checkout, 'Public input source context changed'
     pubspec = subprocess.check_output(['git', 'show', public_revision + ':app/pubspec.yaml'],
                                       cwd=app.parent, stderr=subprocess.DEVNULL).decode()
     names = re.findall(r'^name:\s*([a-z_][a-z0-9_]*)\s*$', pubspec, re.M)
@@ -1121,6 +1131,15 @@ def build_candidate(app, env, flutter):
     assert {'web/index.html', 'web/main.dart.js'} <= files.keys(), 'Missing runnable candidate entrypoint'
     assert len(set(asset_manifests.values())) <= 1, 'Asset manifest representations differ'
     assert references <= files.keys(), 'Public metadata references a missing payload'
+    return files
+
+
+def build_candidate(app, env, flutter):
+    """Compile an unaccepted PR tree. This entrypoint cannot emit release.json."""
+    source = CandidateSource(app.parent, env)
+    output, config, version, commit = _compile_web(app, env, flutter, source.verify_stage)
+    raw_config = json.dumps(config).encode()
+    files = _checked_public_files(app, output, version, source.identity['checkoutCommit'])
     source.verify_stage(app.parent, 'after-compiler-and-checked-analysis-restore')
     manifest = {'schemaVersion': 1, 'kind': 'pickteams-unaccepted-web-candidate',
                 'payloadPolicy': 'flutter-3.47.9-dart2js-public-v1',
@@ -1154,9 +1173,72 @@ def candidate_main():
     build_candidate(APP, env, flutter)
 
 
+def _verify_preview_history(root, head):
+    """Keep preview-only permissions out of the shared native/release contract."""
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=root)
+
+    git('merge-base', '--is-ancestor', ACCEPTED_SOURCE, head)
+    changed = set(git('diff', '--no-renames', '--name-only', '-z', ACCEPTED_SOURCE, head).decode().split('\0')) - {''}
+    if changed.intersection(LIMEN_POLICY_BLOBS):
+        entries = git('ls-tree', head, '--', *LIMEN_POLICY_BLOBS).decode().splitlines()
+        expected = [f'100644 blob {oid}\t{path}' for path, oid in sorted(LIMEN_POLICY_BLOBS.items())]
+        assert entries == expected, 'Unapproved Limen policy'
+        changed.difference_update(LIMEN_POLICY_BLOBS)
+    if 'app/.gitignore' in changed:
+        expected_ignore = git('show', ACCEPTED_SOURCE + ':app/.gitignore') + WEB_OUTPUT_IGNORE
+        assert git('show', head + ':app/.gitignore') == expected_ignore, 'Unapproved web output ignore change'
+        changed.remove('app/.gitignore')
+    original = git('show', ACCEPTED_SOURCE + ':app/pubspec.yaml').decode()
+    current = git('show', head + ':app/pubspec.yaml').decode()
+    validate_version(current)
+    assert re.sub(r'^version: .+$', 'version: <release>', original, flags=re.MULTILINE) == re.sub(
+        r'^version: .+$', 'version: <release>', current, flags=re.MULTILINE), 'Non-version pubspec change'
+    for path in changed - set(RELEASE_FILES) - {'app/pubspec.yaml'}:
+        assert ((path.startswith(('app/lib/', 'app/test/')) and path.endswith('.dart')) or
+                (path.startswith('docs/review/') and path.endswith(('.md', '.gif')))), 'Unapproved source differences'
+    assert git('rev-parse', 'HEAD').decode().strip() == head, 'Preview source mismatch'
+
+
+def _build_vercel_preview(app, env):
+    """Build the hosted branch HEAD, not a GitHub merge candidate or a release."""
+    expected = {'VERCEL': '1', 'VERCEL_ENV': 'preview', 'VERCEL_GIT_PROVIDER': 'github',
+                'VERCEL_GIT_REPO_OWNER': 'Netherman2440', 'VERCEL_GIT_REPO_SLUG': 'pickteams'}
+    assert all(env.get(key) == value for key, value in expected.items()), 'Unexpected preview context'
+    assert env.get('VERCEL_TARGET_ENV', 'preview') == 'preview' and 'GITHUB_ACTIONS' not in env, 'Not a Vercel preview'
+    ref = env.get('VERCEL_GIT_COMMIT_REF', '')
+    assert ref and ref not in ('main', 'refs/heads/main'), 'Expected a preview branch'
+    commit = env.get('VERCEL_GIT_COMMIT_SHA')
+
+    def check_source(root, stage):
+        print(f'Preview source check: {stage}', flush=True)
+        with _web_diagnostics(root):
+            head = _verify_web_checkout(root, env)
+            assert head == commit, 'Preview source mismatch'
+            _verify_preview_history(root, head)
+        if stage != 'after-compiler-and-checked-analysis-restore':
+            assert not os.path.lexists(app / 'build/web'), 'Stale preview output'
+        return head
+
+    check_source(app.parent, 'before-sdk')
+    flutter = install_flutter(env)
+    env['PATH'] = str(flutter.parent) + os.pathsep + env.get('PATH', '')
+    output, _, version, _ = _compile_web(app, env, flutter, check_source)
+    files = _checked_public_files(app, output, version, commit)
+    check_source(app.parent, 'after-compiler-and-checked-analysis-restore')
+    manifest = {'schemaVersion': 1, 'kind': 'pickteams-unaccepted-web-preview',
+                'promotable': False, 'productionAccepted': False, 'commit': commit,
+                'version': version, 'flutterRevision': FLUTTER_REVISION,
+                'files': {path.removeprefix('web/'): digest for path, digest in files.items()}}
+    (output / 'preview.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    print(f'Built NONPROMOTABLE Vercel preview {commit}')
+
+
 def main():
     env = dict(os.environ, CI="true", FLUTTER_SUPPRESS_ANALYTICS="true")
     client_config(env)  # Fail before downloading the SDK when configuration is missing.
+    if env.get('VERCEL_ENV') == 'preview':
+        return _build_vercel_preview(APP, env)
     verify_source_stage(APP.parent, "before-sdk")
     flutter = install_flutter(env)
     env["PATH"] = str(flutter.parent) + os.pathsep + env.get("PATH", "")

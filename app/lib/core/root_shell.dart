@@ -7,8 +7,14 @@ import 'package:app/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:app/features/squads/presentation/state/squad_detail_notifier.dart';
 
 class RootShell extends ConsumerStatefulWidget {
-  const RootShell({super.key, required this.child, required this.location});
+  const RootShell({
+    super.key,
+    required this.child,
+    required this.location,
+    this.childHandlesKeyboard = false,
+  });
 
+  final bool childHandlesKeyboard;
   final Widget child;
   final String location;
 
@@ -19,6 +25,11 @@ class RootShell extends ConsumerStatefulWidget {
 class _RootShellState extends ConsumerState<RootShell> {
   bool _isSidebarPinned = false;
   bool _isSidebarHovered = false;
+
+  // Use normal SafeArea padding unless the IME is actually covering it.
+  bool get _keyboardOverlaysShell =>
+      widget.childHandlesKeyboard &&
+      MediaQuery.viewInsetsOf(context).bottom > 0;
 
   @override
   Widget build(BuildContext context) {
@@ -50,6 +61,9 @@ class _RootShellState extends ConsumerState<RootShell> {
             : _isSidebarPinned || _isSidebarHovered;
 
         return Scaffold(
+          // Only the nested Scaffold knows whether the editor is compact:
+          // the rail can appear before the content switches to wide layout.
+          resizeToAvoidBottomInset: !widget.childHandlesKeyboard,
           appBar: PreferredSize(
             preferredSize: const Size.fromHeight(kToolbarHeight),
             child: _buildAppBar(
@@ -101,7 +115,10 @@ class _RootShellState extends ConsumerState<RootShell> {
 
     return Stack(
       children: [
-        SafeArea(child: widget.child),
+        SafeArea(
+          maintainBottomViewPadding: _keyboardOverlaysShell,
+          child: widget.child,
+        ),
         Positioned.fill(
           child: IgnorePointer(
             ignoring: !isSidebarExpanded,
@@ -166,6 +183,7 @@ class _RootShellState extends ConsumerState<RootShell> {
     const panelWidth = 260.0;
 
     return SafeArea(
+      maintainBottomViewPadding: _keyboardOverlaysShell,
       child: Stack(
         children: [
           Positioned.fill(
