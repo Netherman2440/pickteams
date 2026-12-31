@@ -16,7 +16,8 @@ from urllib.request import urlopen
 
 from contextlib import contextmanager
 
-from release_contract import ACCEPTED_SOURCE, restore_analysis, verify_source_history, verify_web_preview_history
+from release_contract import (ACCEPTED_SOURCE, LIMEN_POLICY_BLOBS, RELEASE_FILES, WEB_OUTPUT_IGNORE,
+                              restore_analysis, validate_version, verify_source_history)
 
 FLUTTER_VERSION = "3.47.9"
 FLUTTER_REVISION = "c197ca5199e9ee5661e865596c9c07294dfab51c"
@@ -1172,6 +1173,33 @@ def candidate_main():
     build_candidate(APP, env, flutter)
 
 
+def _verify_preview_history(root, head):
+    """Keep preview-only permissions out of the shared native/release contract."""
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=root)
+
+    git('merge-base', '--is-ancestor', ACCEPTED_SOURCE, head)
+    changed = set(git('diff', '--no-renames', '--name-only', '-z', ACCEPTED_SOURCE, head).decode().split('\0')) - {''}
+    if changed.intersection(LIMEN_POLICY_BLOBS):
+        entries = git('ls-tree', head, '--', *LIMEN_POLICY_BLOBS).decode().splitlines()
+        expected = [f'100644 blob {oid}\t{path}' for path, oid in sorted(LIMEN_POLICY_BLOBS.items())]
+        assert entries == expected, 'Unapproved Limen policy'
+        changed.difference_update(LIMEN_POLICY_BLOBS)
+    if 'app/.gitignore' in changed:
+        expected_ignore = git('show', ACCEPTED_SOURCE + ':app/.gitignore') + WEB_OUTPUT_IGNORE
+        assert git('show', head + ':app/.gitignore') == expected_ignore, 'Unapproved web output ignore change'
+        changed.remove('app/.gitignore')
+    original = git('show', ACCEPTED_SOURCE + ':app/pubspec.yaml').decode()
+    current = git('show', head + ':app/pubspec.yaml').decode()
+    validate_version(current)
+    assert re.sub(r'^version: .+$', 'version: <release>', original, flags=re.MULTILINE) == re.sub(
+        r'^version: .+$', 'version: <release>', current, flags=re.MULTILINE), 'Non-version pubspec change'
+    for path in changed - set(RELEASE_FILES) - {'app/pubspec.yaml'}:
+        assert ((path.startswith(('app/lib/', 'app/test/')) and path.endswith('.dart')) or
+                (path.startswith('docs/review/') and path.endswith(('.md', '.gif')))), 'Unapproved source differences'
+    assert git('rev-parse', 'HEAD').decode().strip() == head, 'Preview source mismatch'
+
+
 def _build_vercel_preview(app, env):
     """Build the hosted branch HEAD, not a GitHub merge candidate or a release."""
     expected = {'VERCEL': '1', 'VERCEL_ENV': 'preview', 'VERCEL_GIT_PROVIDER': 'github',
@@ -1186,7 +1214,8 @@ def _build_vercel_preview(app, env):
         print(f'Preview source check: {stage}', flush=True)
         with _web_diagnostics(root):
             head = _verify_web_checkout(root, env)
-            assert head == commit == verify_web_preview_history(root), 'Preview source mismatch'
+            assert head == commit, 'Preview source mismatch'
+            _verify_preview_history(root, head)
         if stage != 'after-compiler-and-checked-analysis-restore':
             assert not os.path.lexists(app / 'build/web'), 'Stale preview output'
         return head

@@ -489,8 +489,28 @@ class WebSourceBoundaryTest(unittest.TestCase):
         for environment in ('production', 'preview'):
             with self.assertRaisesRegex(AssertionError, 'Unapproved source differences'):
                 release.verify_web_source(self.root, dict(env, VERCEL_ENV=environment))
+        # The private native job receives a clean PR head, not Vercel controls.
+        self.reset_fixture()
         with self.assertRaisesRegex(AssertionError, 'Unapproved source differences'):
-            contract.verify_source_history(self.root)
+            native.verify_source(self.root)
+
+    def test_preview_still_checks_release_inputs_on_ui_branches(self):
+        env = self.preview_branch()
+        pubspec = self.git('show', 'HEAD:app/pubspec.yaml')
+        for path, content, message in (
+            ('app/pubspec.yaml', pubspec + b'\n# unrelated edit\n', 'Non-version pubspec change'),
+            ('app/pubspec.yaml', pubspec.replace(RELEASE_VERSION.encode(), b'9.9.9+1'), 'Release version mismatch'),
+            ('app/.gitignore', 'unreviewed/', 'Unapproved web output ignore change'),
+            ('AGENTS.md', 'unreviewed', 'Unapproved Limen policy'),
+        ):
+            with self.subTest(path=path, message=message), patch.object(release, 'install_flutter') as install, \
+                    redirect_stdout(StringIO()):
+                self.reset_fixture()
+                self.put(path, content)
+                self.commit()
+                with self.assertRaisesRegex(AssertionError, message):
+                    release._build_vercel_preview(self.root / 'app', dict(env, **self.env))
+                install.assert_not_called()
 
     def test_preview_context_cannot_substitute_for_production_or_unrelated_source(self):
         env = self.preview_branch()

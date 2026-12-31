@@ -81,19 +81,6 @@ def verify_source_history(root):
     This is not source admission by itself. Generic/native callers must use
     verify_source; web also checks every tracked byte, mode, index and control.
     """
-    return _verify_release_files(root, _source_changes(root))
-
-
-def verify_web_preview_history(root):
-    """Only hosted previews may compile pending Dart changes and review evidence."""
-    changed = _source_changes(root)
-    preview_files = {path for path in changed if
-                     (path.startswith(('app/lib/', 'app/test/')) and path.endswith('.dart')) or
-                     (path.startswith('docs/review/') and path.endswith(('.md', '.gif')))}
-    return _verify_release_files(root, changed - preview_files)
-
-
-def _source_changes(root):
     def git(*args):
         return subprocess.check_output(['git', *args], cwd=root)
 
@@ -104,13 +91,6 @@ def _source_changes(root):
         expected = [f'100644 blob {oid}\t{path}' for path, oid in sorted(LIMEN_POLICY_BLOBS.items())]
         assert entries == expected, 'Unapproved Limen policy'
         changed.difference_update(LIMEN_POLICY_BLOBS)
-    return changed
-
-
-def _verify_release_files(root, changed):
-    def git(*args):
-        return subprocess.check_output(['git', *args], cwd=root)
-
     assert changed <= set(RELEASE_FILES) | {'app/pubspec.yaml', 'app/.gitignore'}, 'Unapproved source differences'
     if 'app/.gitignore' in changed:
         accepted_ignore = git('show', ACCEPTED_SOURCE + ':app/.gitignore')
