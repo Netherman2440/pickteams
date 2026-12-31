@@ -451,6 +451,82 @@ class WebSourceBoundaryTest(unittest.TestCase):
                         VERCEL_GIT_REPO_OWNER='Netherman2440',
                         VERCEL_GIT_REPO_SLUG='pickteams')
 
+    def preview_branch(self):
+        self.put('app/lib/main.dart', 'pending UI change')
+        self.put('app/test/preview_test.dart', 'pending regression test')
+        self.put('docs/review/preview/example.gif', b'GIF89a')
+        self.put('docs/review/preview/README.md', 'synthetic review evidence')
+        self.commit()
+        self.head = self.env['VERCEL_GIT_COMMIT_SHA']
+        self.hosted_without_origin()
+        self.materialize()
+        return dict(config(), **self.env, VERCEL_GIT_COMMIT_REF='feature/example')
+
+    def test_hosted_ui_preview_builds_checked_branch_without_release_authority(self):
+        env = self.preview_branch()
+        output = self.root / 'app/build/web'
+
+        def compile_app(command, *, cwd, env):
+            if 'build' in command:
+                self.assertIn('--target=lib/main.dart', command)
+                self.put('app/build/web/index.html', '<html>preview</html>')
+                self.put('app/build/web/main.dart.js', 'synthetic compiled public client')
+
+        with patch.dict(os.environ, env, clear=True), patch.object(release, 'APP', self.root / 'app'), \
+                patch.object(release, 'install_flutter', return_value=Path('/sdk/bin/flutter')), \
+                patch.object(release, 'run', side_effect=compile_app), redirect_stdout(StringIO()):
+            release.main()
+            with self.assertRaisesRegex(AssertionError, 'Stale preview output'):
+                release.main()
+        manifest = json.loads((output / 'preview.json').read_bytes())
+        self.assertEqual(manifest['commit'], env['VERCEL_GIT_COMMIT_SHA'])
+        self.assertFalse(manifest['productionAccepted'])
+        self.assertFalse(manifest['promotable'])
+        self.assertEqual(manifest['files'], {name: release.hashlib.sha256((output / name).read_bytes()).hexdigest()
+                                            for name in ('index.html', 'main.dart.js')})
+        self.assertFalse((output / 'release.json').exists())
+        self.assertNotIn(env['SUPABASE_ANON_KEY'], json.dumps(manifest))
+        for environment in ('production', 'preview'):
+            with self.assertRaisesRegex(AssertionError, 'Unapproved source differences'):
+                release.verify_web_source(self.root, dict(env, VERCEL_ENV=environment))
+        with self.assertRaisesRegex(AssertionError, 'Unapproved source differences'):
+            contract.verify_source_history(self.root)
+
+    def test_preview_context_cannot_substitute_for_production_or_unrelated_source(self):
+        env = self.preview_branch()
+        with patch.object(release, 'APP', self.root / 'app'), patch.object(release, 'install_flutter') as install, \
+                redirect_stdout(StringIO()):
+            for field, value in (('VERCEL', ''), ('VERCEL_ENV', 'production'), ('VERCEL_TARGET_ENV', 'production'),
+                                 ('GITHUB_ACTIONS', 'true'), ('VERCEL_GIT_PROVIDER', 'other'),
+                                 ('VERCEL_GIT_REPO_OWNER', 'other'), ('VERCEL_GIT_REPO_SLUG', 'other'),
+                                 ('VERCEL_GIT_COMMIT_REF', ''), ('VERCEL_GIT_COMMIT_REF', 'main'),
+                                 ('VERCEL_GIT_COMMIT_SHA', 'a' * 40)):
+                with self.subTest(field=field, value=value), patch.dict(os.environ, dict(env, **{field: value}), clear=True):
+                    with self.assertRaises(AssertionError):
+                        release.main()
+            self.put('app/lib/main.dart', 'dirty change')
+            with patch.dict(os.environ, env, clear=True), self.assertRaisesRegex(AssertionError, 'Source mutation'):
+                release.main()
+            self.reset_fixture()
+            self.put('app/web/index.html', '<html>unapproved web input</html>')
+            self.commit()
+            with patch.dict(os.environ, dict(env, **self.env), clear=True), \
+                    self.assertRaisesRegex(AssertionError, 'Unapproved source differences'):
+                release.main()
+            install.assert_not_called()
+
+    def test_preview_rechecks_provider_controls_after_dependencies(self):
+        env = self.preview_branch()
+
+        def mutate(command, *, cwd, env):
+            self.assertIn('get', command)
+            self.put('vercel.json', '{}')
+
+        with patch.object(release, 'install_flutter', return_value=Path('/sdk/bin/flutter')), \
+                patch.object(release, 'run', side_effect=mutate), redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(AssertionError, 'Web root projection'):
+                release._build_vercel_preview(self.root / 'app', env)
+
     def test_hosted_checkout_without_origin_passes_without_repairing_git(self):
         self.hosted_without_origin()
         for environment in ('preview', 'production'):
