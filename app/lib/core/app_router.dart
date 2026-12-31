@@ -1,3 +1,4 @@
+import 'package:flutter/widgets.dart';
 import 'package:go_router/go_router.dart';
 import 'package:app/features/squads/presentation/pages/squad_star_thresholds_page.dart';
 
@@ -73,6 +74,16 @@ enum AppRoute {
   invite,
 }
 
+Widget buildRootShell(
+  BuildContext context,
+  GoRouterState state,
+  Widget child,
+) => RootShell(
+  location: state.uri.toString(),
+  childHandlesKeyboard: state.topRoute?.name == AppRoute.matchDetails.name,
+  child: child,
+);
+
 final appRouter = () {
   // Ensure imperative navigation (push/pushNamed) updates the URL on Flutter Web.
   GoRouter.optionURLReflectsImperativeAPIs = true;
@@ -127,8 +138,7 @@ final appRouter = () {
             const NoTransitionPage(child: RegisterPage()),
       ),
       ShellRoute(
-        builder: (context, state, child) =>
-            RootShell(location: state.uri.toString(), child: child),
+        builder: buildRootShell,
         routes: [
           GoRoute(
             path: '/squads',

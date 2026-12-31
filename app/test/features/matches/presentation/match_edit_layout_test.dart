@@ -1,12 +1,15 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:app/features/matches/presentation/widgets/match_player_tile.dart';
 import 'package:app/features/matches/presentation/widgets/match_view_roster.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../../../fixtures/lineup_app.dart';
-import 'team_transfer_gesture_test.dart' show viewport, edit;
+import 'team_transfer_gesture_test.dart' show edit, move, names, viewport;
 
 Future<void> scoreEdit(WidgetTester tester) async {
   await tester.tap(find.byTooltip('Akcje meczu'));
@@ -53,16 +56,9 @@ void main() {
         for (final name in names) {
           expect(find.text(name), findsOneWidget);
         }
-        final distributed = width > 1000;
-        final rows = find.byType(
-          teams ||
-                  !distributed ||
-                  find.byType(MatchViewPlayerPanel).evaluate().isEmpty
-              ? MatchPlayerTile
-              : MatchViewPlayerPanel,
-        );
+        final rows = teams ? find.byType(MatchPlayerTile) : viewRows;
         expect(rows, findsNWidgets(14));
-        if (distributed) {
+        if (width > 1000) {
           final firstRect = tester.getRect(rows.first);
           final lastRect = tester.getRect(rows.at(teams ? 6 : 12));
           // A target border can inset an editable row by one pixel per side.
@@ -95,6 +91,187 @@ void main() {
       });
     }
   }
+
+  // Include compact content beside the shell rail as well as both phones.
+  for (final size in [
+    const Size(320, 568),
+    const Size(390, 950),
+    const Size(720, 640),
+  ]) {
+    testWidgets('score entry at $size keeps the roster under the keyboard', (
+      tester,
+    ) async {
+      viewport(tester, size.width, height: size.height);
+      tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 24);
+      tester.view.padding = tester.view.viewPadding;
+      await tester.pumpWidget(lineupFixture(count: 7, wideRankings: true));
+      await tester.pumpAndSettle();
+      final rows = find.byType(MatchViewPlayerPanel);
+      List<Rect> bounds() => [
+        for (var i = 0; i < 14; i++) tester.getRect(rows.at(i)),
+      ];
+      final before = bounds();
+      final rowSize = tester.getSize(rows.first);
+      await scoreEdit(tester);
+      final editing = bounds();
+      for (var i = 0; i < before.length; i++) {
+        expect(tester.getSize(rows.at(i)), rowSize);
+        expect(editing[i].left, before[i].left);
+        expect(
+          editing[i].top - editing.first.top,
+          closeTo(before[i].top - before.first.top, .01),
+        );
+      }
+      final fields = find.byType(TextField);
+      final viewportBounds = tester.getRect(find.byType(CustomScrollView));
+      final keyboardTop = size.height - 280;
+      for (final (field, score) in [
+        (fields.first, '21'),
+        (fields.last, '13'),
+      ]) {
+        expect(
+          tester.widget<TextField>(field).keyboardType,
+          TextInputType.number,
+        );
+        await tester.tap(field);
+        tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+        tester.view.padding = const FakeViewPadding(top: 24);
+        await tester.enterText(field, score);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(find.byType(CustomScrollView)), viewportBounds);
+        expect(bounds(), editing);
+        expect(editing.last.bottom, greaterThan(keyboardTop));
+        for (final control in [
+          fields.first,
+          fields.last,
+          find.byTooltip('Zapisz'),
+          find.byTooltip('Anuluj'),
+        ]) {
+          expect(control.hitTestable(), findsOneWidget);
+          expect(
+            tester.getRect(control).bottom,
+            lessThanOrEqualTo(keyboardTop),
+          );
+        }
+      }
+      tester.view.viewInsets = const FakeViewPadding();
+      tester.view.padding = tester.view.viewPadding;
+      await tester.pumpAndSettle();
+      expect(bounds(), editing);
+      await tester.tap(find.byTooltip('Zapisz'));
+      await tester.pumpAndSettle();
+      expect(find.text('21'), findsOneWidget);
+      expect(find.text('13'), findsOneWidget);
+      expect(bounds(), before);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('team edit at $size fills both columns and reaches last row', (
+      tester,
+    ) async {
+      viewport(tester, size.width, height: size.height);
+      await tester.pumpWidget(lineupFixture(count: 7, wideRankings: true));
+      await tester.pumpAndSettle();
+      final view = find.byType(MatchViewPlayerPanel);
+      final columns = [tester.getRect(view.first), tester.getRect(view.at(1))];
+      final lastBottom = tester.getRect(view.last).bottom;
+      await edit(tester);
+      final rows = find.byType(MatchPlayerTile);
+      final height = tester.getSize(rows.first).height;
+      expect(height, greaterThanOrEqualTo(columns.first.height * .9));
+      for (var i = 0; i < 14; i++) {
+        final rect = tester.getRect(rows.at(i));
+        final column = columns[i ~/ 7];
+        expect(rect.left, column.left);
+        expect(rect.width, column.width);
+        expect(rect.height, closeTo(height, .01));
+        expect(
+          rect.top,
+          closeTo(tester.getRect(rows.first).top + (i % 7) * height, .01),
+        );
+      }
+      expect(
+        tester.getRect(rows.last).bottom,
+        greaterThanOrEqualTo(lastBottom - 32),
+      );
+      await tester.ensureVisible(rows.last);
+      await tester.pumpAndSettle();
+      expect(rows.last.hitTestable(), findsOneWidget);
+      expect(tester.getRect(rows.last).bottom, lessThanOrEqualTo(size.height));
+      final last = tester.widget<MatchPlayerTile>(rows.last).player;
+      await move(tester, last.playerId, 0, PointerDeviceKind.touch);
+      expect(names(tester, 0), contains(last.name));
+      expect(names(tester, 1), isNot(contains(last.name)));
+      await tester.tap(find.byTooltip('Anuluj'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getCenter(find.text(last.name)).dx,
+        greaterThan(size.width / 2),
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('pushed match overlays only the score keyboard, not team names', (
+    tester,
+  ) async {
+    viewport(tester, 360, height: 640);
+    await tester.pumpWidget(lineupFixture(page: 'results', count: 7));
+    await tester.pumpAndSettle();
+    tester
+        .element(find.byType(CustomScrollView).first)
+        .pushNamed(
+          'matchDetails',
+          pathParameters: {'squadId': 'fixture', 'matchId': 'match'},
+        );
+    await tester.pumpAndSettle();
+    final scroll = find.byType(CustomScrollView);
+    final viewBounds = tester.getRect(scroll);
+    await scoreEdit(tester);
+    final scoreBounds = tester.getRect(scroll);
+    await tester.tap(find.byType(TextField).first);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(scroll), scoreBounds);
+    await tester.tap(find.byTooltip('Anuluj'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(scroll), viewBounds);
+    tester.view.viewInsets = const FakeViewPadding();
+    await tester.pumpAndSettle();
+    await edit(tester);
+    await tester.enterText(find.byType(TextField).first, 'Edited');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(scroll).bottom, 360);
+    final last = find.byType(MatchPlayerTile).last;
+    await tester.ensureVisible(last);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(last).bottom, lessThanOrEqualTo(360));
+    await tester.tap(find.byTooltip('Zapisz'));
+    tester.view.viewInsets = const FakeViewPadding();
+    await tester.pumpAndSettle();
+    expect(find.text('Edited'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('incomplete score dismisses the overlay for validation', (
+    tester,
+  ) async {
+    viewport(tester, 360, height: 640);
+    await tester.pumpWidget(lineupFixture(savedScore: false));
+    await tester.pumpAndSettle();
+    await scoreEdit(tester);
+    await tester.enterText(find.byType(TextField).first, '3');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+    await tester.tap(find.byTooltip('Zapisz'));
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(find.text('Podaj oba wyniki'), findsOneWidget);
+    expect(find.text('3'), findsOneWidget);
+    expect(find.byType(TextField), findsNWidgets(2));
+  });
 
   testWidgets('wide score keyboard traversal saves and cancel restores', (
     tester,

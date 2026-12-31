@@ -8,11 +8,13 @@ class TeamTransferTarget extends StatelessWidget {
     required this.playerIds,
     required this.onAccept,
     required this.child,
+    this.framed = true,
   });
 
   final Iterable<String> playerIds;
   final ValueChanged<String> onAccept;
   final Widget child;
+  final bool framed;
 
   @override
   Widget build(BuildContext context) => DragTarget<Object>(
@@ -28,10 +30,12 @@ class TeamTransferTarget extends StatelessWidget {
           color: active
               ? scheme.primary.withValues(alpha: .12)
               : Colors.transparent,
-          border: Border.all(
-            color: scheme.onSurfaceVariant,
-            width: active ? 2 : 1,
-          ),
+          border: framed
+              ? Border.all(
+                  color: scheme.onSurfaceVariant,
+                  width: active ? 2 : 1,
+                )
+              : null,
           borderRadius: BorderRadius.circular(8),
         ),
         child: child,
