@@ -92,11 +92,14 @@ void main() {
     }
   }
 
-  // Include compact content beside the shell rail as well as both phones.
-  for (final size in [
-    const Size(320, 568),
-    const Size(390, 950),
-    const Size(720, 640),
+  // Include compact content beside the rail and landscape phones on both
+  // sides of the wide-content breakpoint.
+  for (final (size, inset) in [
+    (const Size(320, 568), 280.0),
+    (const Size(390, 950), 280.0),
+    (const Size(720, 640), 280.0),
+    (const Size(568, 320), 180.0),
+    (const Size(844, 390), 220.0),
   ]) {
     testWidgets('score entry at $size keeps the roster under the keyboard', (
       tester,
@@ -111,6 +114,7 @@ void main() {
         for (var i = 0; i < 14; i++) tester.getRect(rows.at(i)),
       ];
       final before = bounds();
+      final viewBounds = tester.getRect(find.byType(CustomScrollView));
       final rowSize = tester.getSize(rows.first);
       await scoreEdit(tester);
       final editing = bounds();
@@ -124,7 +128,12 @@ void main() {
       }
       final fields = find.byType(TextField);
       final viewportBounds = tester.getRect(find.byType(CustomScrollView));
-      final keyboardTop = size.height - 280;
+      expect(viewportBounds.height, greaterThan(0));
+      if (size.width > size.height && size.height < 600) {
+        expect(viewportBounds, viewBounds);
+        expect(editing, before);
+      }
+      final keyboardTop = size.height - inset;
       for (final (field, score) in [
         (fields.first, '21'),
         (fields.last, '13'),
@@ -134,7 +143,7 @@ void main() {
           TextInputType.number,
         );
         await tester.tap(field);
-        tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
         tester.view.padding = const FakeViewPadding(top: 24);
         await tester.enterText(field, score);
         await tester.pumpAndSettle();
@@ -165,12 +174,62 @@ void main() {
       expect(bounds(), before);
       expect(tester.takeException(), isNull);
     });
+  }
 
+  testWidgets('large landscape labels fit inside the toolbar above the IME', (
+    tester,
+  ) async {
+    viewport(tester, 568, height: 320);
+    tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 24);
+    tester.view.padding = tester.view.viewPadding;
+    await tester.pumpWidget(lineupFixture(scale: 1.6));
+    await tester.pumpAndSettle();
+    await scoreEdit(tester);
+    await tester.tap(find.byType(TextField).first);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 180);
+    tester.view.padding = const FakeViewPadding(top: 24);
+    await tester.pumpAndSettle();
+    final toolbar = tester.getRect(
+      find.ancestor(
+        of: find.byTooltip('Zapisz'),
+        matching: find.byType(AppBar),
+      ),
+    );
+    expect(toolbar.bottom, lessThanOrEqualTo(140));
+    for (final label in ['Gospodarze', 'Goście']) {
+      final box = tester.renderObject<RenderBox>(find.text(label));
+      final painted = MatrixUtils.transformRect(
+        box.getTransformTo(null),
+        Offset.zero & box.size,
+      );
+      expect(painted.top, greaterThanOrEqualTo(toolbar.top));
+      expect(painted.bottom, lessThanOrEqualTo(toolbar.bottom));
+    }
+    await tester.tap(find.byTooltip('Anuluj'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final (size, count, probability) in [
+    (const Size(320, 568), 7, .52),
+    (const Size(390, 950), 7, .52),
+    (const Size(720, 640), 7, .52),
+    (const Size(390, 640), 4, null),
+  ]) {
     testWidgets('team edit at $size fills both columns and reaches last row', (
       tester,
     ) async {
       viewport(tester, size.width, height: size.height);
-      await tester.pumpWidget(lineupFixture(count: 7, wideRankings: true));
+      tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 24);
+      tester.view.padding = tester.view.viewPadding;
+      await tester.pumpWidget(
+        lineupFixture(
+          count: count,
+          wideRankings: true,
+          homeWinProbability: probability,
+        ),
+      );
       await tester.pumpAndSettle();
       final view = find.byType(MatchViewPlayerPanel);
       final columns = [tester.getRect(view.first), tester.getRect(view.at(1))];
@@ -179,15 +238,15 @@ void main() {
       final rows = find.byType(MatchPlayerTile);
       final height = tester.getSize(rows.first).height;
       expect(height, greaterThanOrEqualTo(columns.first.height * .9));
-      for (var i = 0; i < 14; i++) {
+      for (var i = 0; i < count * 2; i++) {
         final rect = tester.getRect(rows.at(i));
-        final column = columns[i ~/ 7];
+        final column = columns[i ~/ count];
         expect(rect.left, column.left);
         expect(rect.width, column.width);
         expect(rect.height, closeTo(height, .01));
         expect(
           rect.top,
-          closeTo(tester.getRect(rows.first).top + (i % 7) * height, .01),
+          closeTo(tester.getRect(rows.first).top + (i % count) * height, .01),
         );
       }
       expect(
@@ -211,6 +270,50 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('last-row transfer does not hit removal before scrolling', (
+    tester,
+  ) async {
+    viewport(tester, 390, height: 640);
+    tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 24);
+    tester.view.padding = tester.view.viewPadding;
+    await tester.pumpWidget(lineupFixture(count: 4, homeWinProbability: null));
+    await tester.pumpAndSettle();
+    await edit(tester);
+
+    final last = find.byType(MatchPlayerTile).last;
+    final player = tester.widget<MatchPlayerTile>(last).player;
+    // Do not call ensureVisible: it would scroll the row away from the edge.
+    Future<TestGesture> liftLast() async {
+      final start = tester.getCenter(last);
+      final drag = await tester.startGesture(start);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(tester.getCenter(last), start);
+      return drag;
+    }
+
+    final drag = await liftLast();
+    await drag.moveTo(tester.getCenter(find.byType(MatchPlayerTile).at(3)));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(names(tester, 0), contains(player.name));
+    expect(names(tester, 1), isNot(contains(player.name)));
+
+    final remove = await liftLast();
+    await remove.moveTo(
+      tester.getCenter(find.text('Przeciągnij tutaj, aby usunąć')),
+    );
+    await remove.up();
+    await tester.pumpAndSettle();
+    expect(names(tester, 0), hasLength(5));
+    expect(names(tester, 1), hasLength(2));
+
+    final hint = find.textContaining('Przytrzymaj gracza', skipOffstage: false);
+    await tester.ensureVisible(hint);
+    await tester.pumpAndSettle();
+    expect(hint.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('pushed match overlays only the score keyboard, not team names', (
     tester,
@@ -272,6 +375,23 @@ void main() {
     expect(find.text('3'), findsOneWidget);
     expect(find.byType(TextField), findsNWidgets(2));
   });
+
+  testWidgets('short desktop window retains the wide score editor', (
+    tester,
+  ) async {
+    viewport(tester, 844, height: 390);
+    await tester.pumpWidget(lineupFixture(count: 7));
+    await tester.pumpAndSettle();
+    await scoreEdit(tester);
+    expect(find.textContaining('10.11.2026'), findsOneWidget);
+    final fields = find.byType(TextField);
+    expect(tester.getSize(fields.first).width, 80);
+    expect(tester.getSize(fields.last).width, 80);
+    await tester.tap(find.byTooltip('Anuluj'));
+    await tester.pumpAndSettle();
+    expect(fields, findsNothing);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('wide score keyboard traversal saves and cancel restores', (
     tester,

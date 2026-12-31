@@ -315,6 +315,7 @@ class _FixtureDraft extends DraftSessionNotifier {
 MatchDetailsDto fixtureMatch({
   int? homeScore,
   int? awayScore,
+  double? homeWinProbability = .52,
   List<String>? homeIds,
   List<String>? awayIds,
   String? tournamentId,
@@ -348,7 +349,7 @@ MatchDetailsDto fixtureMatch({
     tournamentId: tournamentId,
     homeScore: homeScore,
     awayScore: awayScore,
-    homeWinProbability: .52,
+    homeWinProbability: homeWinProbability,
     homeTeam: withoutTeams
         ? null
         : team(

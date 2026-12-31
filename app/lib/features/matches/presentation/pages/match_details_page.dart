@@ -53,6 +53,7 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
   List<PlayerDto> _homePlayers = [];
   List<PlayerDto> _awayPlayers = [];
   bool _isDraggingPlayer = false;
+  bool _removeZoneAtTop = false;
   String? _homeTeamColorHex;
   String? _awayTeamColorHex;
   String? _initialHomeTeamName;
@@ -502,8 +503,20 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
         // Score placement and team layout share the padded content width.
         final contentWidth = constraints.maxWidth.clamp(0.0, 1000.0) - 16;
         final compact = contentWidth < AppConfig.compactWidth;
+        // A landscape phone can be wide enough for the rail, but the IME
+        // may leave only the two toolbars visible. Use the match title slot
+        // for both inputs from the start, not just after focus changes.
+        final size = MediaQuery.sizeOf(context);
+        final platform = Theme.of(context).platform;
+        final landscapePhone =
+            size.width > size.height &&
+            size.height < AppConfig.mobileWidth &&
+            (platform == TargetPlatform.android ||
+                platform == TargetPlatform.iOS);
+        final scoreInTitle = landscapePhone && _isScoreEditing;
         final compactEdit = compact && _isEditing;
-        final summary = matchAsync.hasValue
+        final removeAtTop = compact && _removeZoneAtTop;
+        final summary = matchAsync.hasValue && !scoreInTitle
             ? Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -525,7 +538,8 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
         return Scaffold(
           // Keep the roster stable even if the keyboard is still dismissing
           // when Save or Cancel returns to the read-only match.
-          resizeToAvoidBottomInset: !compact || _isTeamEditing,
+          resizeToAvoidBottomInset:
+              _isTeamEditing || !(compact || landscapePhone),
           appBar: AppBar(
             leading: Navigator.of(context).canPop()
                 ? null
@@ -541,7 +555,13 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
                   ),
             // On narrow editors the summary must fit between Back and both
             // actions. Otherwise center it against the full toolbar.
-            title: summary == null
+            title: scoreInTitle
+                // Keep the floating labels inside the clipped toolbar.
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: _buildEditScoreBoard(compact: true, dense: true),
+                  )
+                : summary == null
                 ? const Text('Szczegóły meczu')
                 : compactEdit
                 ? FittedBox(fit: BoxFit.scaleDown, child: summary)
@@ -556,9 +576,11 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
                   )
                 : null,
             titleTextStyle: Theme.of(context).textTheme.titleMedium,
-            toolbarHeight: MediaQuery.textScalerOf(
-              context,
-            ).scale(_isScoreEditing && !compact ? 112 : 56),
+            toolbarHeight: scoreInTitle
+                ? kToolbarHeight
+                : MediaQuery.textScalerOf(
+                    context,
+                  ).scale(_isScoreEditing && !compact ? 112 : 56),
             actions: [
               if (canManage && matchAsync.hasValue) ...[
                 if (_isEditing) ...[
@@ -596,14 +618,21 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
           body: matchAsync.when(
             data: (match) => Stack(
               children: [
-                _buildContent(context, match, compact: compact),
+                _buildContent(
+                  context,
+                  match,
+                  compact: compact,
+                  scoreAboveRoster: compact && _isScoreEditing && !scoreInTitle,
+                ),
                 if (_isTeamEditing && _isDraggingPlayer)
                   Positioned(
                     left: 0,
                     right: 0,
-                    bottom: 0,
+                    top: removeAtTop ? 0 : null,
+                    bottom: removeAtTop ? null : 0,
                     child: SafeArea(
                       top: false,
+                      bottom: !removeAtTop,
                       child: _RemoveDropZone(onRemove: _removePlayerFromMatch),
                     ),
                   ),
@@ -670,11 +699,12 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
     BuildContext context,
     MatchDetailsDto match, {
     required bool compact,
+    required bool scoreAboveRoster,
   }) {
     Widget roster({double? minimumViewportHeight}) => CustomScrollView(
       key: ValueKey(_editMode),
       slivers: _isTeamEditing
-          ? [_teamEditSliver(context, match, compact: compact)]
+          ? _teamEditSlivers(context, match, compact: compact)
           : _viewSlivers(
               context,
               match,
@@ -687,30 +717,42 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1000),
-        child: compact && _isScoreEditing
-            ? LayoutBuilder(
-                builder: (context, constraints) => Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.all(8),
-                      child: _buildEditScoreBoard(compact: true),
-                    ),
-                    // Pin the inputs, but allocate rows against the same full
-                    // body height as in view mode. Extra content can scroll.
-                    Expanded(
-                      child: roster(
-                        minimumViewportHeight: constraints.maxHeight,
-                      ),
-                    ),
-                  ],
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (compact && _isTeamEditing) {
+              return Listener(
+                // A horizontal transfer near the bottom must not become a
+                // removal. Pick the free edge before the long press starts.
+                onPointerDown: (event) {
+                  if (_isDraggingPlayer) return;
+                  _removeZoneAtTop =
+                      constraints.maxHeight - event.localPosition.dy <
+                      _RemoveDropZone.height;
+                },
+                child: roster(),
+              );
+            }
+            if (!scoreAboveRoster) return roster();
+            return Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: _buildEditScoreBoard(compact: true),
                 ),
-              )
-            : roster(),
+                // Pin the inputs, but allocate rows against the same full
+                // body height as in view mode. Extra content can scroll.
+                Expanded(
+                  child: roster(minimumViewportHeight: constraints.maxHeight),
+                ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
 
-  Widget _teamEditSliver(
+  List<Widget> _teamEditSlivers(
     BuildContext context,
     MatchDetailsDto match, {
     required bool compact,
@@ -718,63 +760,75 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
     final rowCount = _homePlayers.length > _awayPlayers.length
         ? _homePlayers.length
         : _awayPlayers.length;
-    return SliverFillRemaining(
-      hasScrollBody: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          8,
-          4,
-          8,
-          _isDraggingPlayer && !compact ? 92 : 8,
-        ),
-        child: Column(
-          children: [
-            Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final home in [true, false]) ...[
-                    if (!home) SizedBox(width: compact ? 8 : 16),
-                    Expanded(
-                      child: _buildTeamSection(
-                        context,
-                        home ? _homePlayers : _awayPlayers,
-                        home ? 'Gospodarze' : 'Goście',
-                        home ? 'home' : 'away',
-                        home ? _homeTeamColorHex : _awayTeamColorHex,
-                        opponentCount: home
-                            ? _awayPlayers.length
-                            : _homePlayers.length,
-                        nameController: home
-                            ? _homeTeamNameController
-                            : _awayTeamNameController,
-                        compact: compact,
-                        distributedRows: rowCount,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            // Leave room for the drop zone at the end of the list without
-            // moving the mobile targets when a long press starts.
-            Container(
-              alignment: Alignment.center,
-              constraints: BoxConstraints(
-                minHeight: compact ? _RemoveDropZone.height - 8 : 0,
-              ),
-              padding: EdgeInsets.only(top: compact ? 0 : 12),
-              child: Text(
-                'Przytrzymaj gracza i przeciągnij do drugiej drużyny.',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-            if (!compact) _buildMatchFooter(match),
-          ],
-        ),
+    // Reuse the probability panel's space for the transfer hint. Without
+    // that panel the rows already fill the viewport, so scroll the hint
+    // after them rather than deducting the drop zone from their height.
+    final scrollHint = compact && match.homeWinProbability == null;
+    final hint = Container(
+      alignment: Alignment.center,
+      constraints: BoxConstraints(
+        minHeight: compact ? _RemoveDropZone.height - 8 : 0,
+      ),
+      padding: EdgeInsets.only(top: compact ? 0 : 12),
+      child: Text(
+        'Przytrzymaj gracza i przeciągnij do drugiej drużyny.',
+        textAlign: TextAlign.center,
+        style: Theme.of(context).textTheme.bodySmall,
       ),
     );
+    return [
+      SliverFillRemaining(
+        hasScrollBody: false,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            8,
+            4,
+            8,
+            _isDraggingPlayer && !compact ? 92 : 8,
+          ),
+          child: Column(
+            children: [
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final home in [true, false]) ...[
+                      if (!home) SizedBox(width: compact ? 8 : 16),
+                      Expanded(
+                        child: _buildTeamSection(
+                          context,
+                          home ? _homePlayers : _awayPlayers,
+                          home ? 'Gospodarze' : 'Goście',
+                          home ? 'home' : 'away',
+                          home ? _homeTeamColorHex : _awayTeamColorHex,
+                          opponentCount: home
+                              ? _awayPlayers.length
+                              : _homePlayers.length,
+                          nameController: home
+                              ? _homeTeamNameController
+                              : _awayTeamNameController,
+                          compact: compact,
+                          distributedRows: rowCount,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (!scrollHint) hint,
+              if (!compact) _buildMatchFooter(match),
+            ],
+          ),
+        ),
+      ),
+      if (scrollHint)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: hint,
+          ),
+        ),
+    ];
   }
 
   List<Widget> _viewSlivers(
@@ -864,50 +918,48 @@ class _MatchDetailsPageState extends ConsumerState<MatchDetailsPage> {
     );
   }
 
-  Widget _buildEditScoreBoard({required bool compact}) {
-    final fontSize = compact ? 24.0 : 32.0;
+  Widget _buildEditScoreBoard({required bool compact, bool dense = false}) {
+    final fontSize = dense
+        ? 20.0
+        : compact
+        ? 24.0
+        : 32.0;
     final width = compact ? double.infinity : 80.0;
     final padding = compact ? 8.0 : 16.0;
 
+    Widget field(TextEditingController controller, String label) => Flexible(
+      child: SizedBox(
+        width: width,
+        height: dense ? kMinInteractiveDimension : null,
+        child: TextField(
+          controller: controller,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.bold),
+          decoration: InputDecoration(
+            border: const OutlineInputBorder(),
+            labelText: label,
+            isDense: dense,
+            labelStyle: dense
+                ? const TextStyle(fontSize: 14, height: 1.1)
+                : null,
+            contentPadding: dense
+                ? const EdgeInsets.symmetric(horizontal: 8, vertical: 4)
+                : null,
+          ),
+        ),
+      ),
+    );
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Flexible(
-          child: SizedBox(
-            width: width,
-            child: TextField(
-              controller: _homeScoreController,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.bold),
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                labelText: 'Gospodarze',
-              ),
-            ),
-          ),
-        ),
+        field(_homeScoreController, 'Gospodarze'),
         Padding(
           padding: EdgeInsets.symmetric(horizontal: padding),
           child: Text(':', style: TextStyle(fontSize: fontSize + 8)),
         ),
-        Flexible(
-          child: SizedBox(
-            width: width,
-            child: TextField(
-              controller: _awayScoreController,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.bold),
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                labelText: 'Goście',
-              ),
-            ),
-          ),
-        ),
+        field(_awayScoreController, 'Goście'),
       ],
     );
   }
